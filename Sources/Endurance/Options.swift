@@ -51,7 +51,8 @@ struct Options: Sendable {
 
     static let usage = """
     usage: endurance [--seed S] [--mode web|spiral|uniform] [--preset small|default|max] \
-    [--camera flight|map] [--fps-cap 30|60|120] [--still out.png --width W --height H] \
+    [--camera flight|map] [--fps-cap 30|60|120] \
+    [--still out.png --width W --height H [--at x,y,z] [--look yaw,pitch] [--scale S]] \
     [--cubemap out/ --face N --at x,y,z] [--soak seconds [--quit direct|esc|cmd-q]] [--zoom-soak] \
     | bench | validate | version | constants
     """
