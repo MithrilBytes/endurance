@@ -165,6 +165,12 @@ public final class Streamer {
                                                   count: realization.vertices.count, lambda: realization.lambda)
     }
 
+    /// Bytes evicted but not yet returned to the freelist, still counted in
+    /// the arena's usage for the frames in flight.
+    public var pendingFreeBytes: Int {
+        deferredFrees.reduce(0) { $0 + $1.range.bytes }
+    }
+
     public var liveStarCount: Int {
         live.values.reduce(0) { $0 + $1.count }
     }

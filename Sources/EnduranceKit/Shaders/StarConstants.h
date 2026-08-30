@@ -157,6 +157,10 @@
 // Status: stylized. Source: endurance design choice, see note.
 #define CASCADE_SPLAT_SIGMA (0.9f)
 
+// A cascade splat whose peak pixel radiance falls below this is culled in the vertex function: far under the tone map's darkest representable step, but its footprint would still burn fill rate. The near field's underexposed cascade is almost entirely culled by this, which is what keeps the frame budget.
+// Status: stylized. Source: endurance design choice, see note.
+#define SPLAT_CULL_LUMA (2e-07f)
+
 // Point primitive size ceiling in pixels, just under Metal's limit. A cell wider than this on screen is clamped; the truncation correction keeps its integrated flux exact.
 // Status: stylized. Source: endurance design choice, see note.
 #define SPLAT_SIZE_CAP_PX (500.0f)

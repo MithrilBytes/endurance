@@ -48,6 +48,7 @@ public final class PresentPass {
     /// format given at init. The hud is drawn at its native pixel size with
     /// a margin, anchored at the top left.
     public func encode(_ commandBuffer: MTLCommandBuffer, pass: MTLRenderPassDescriptor, hdr: MTLTexture,
+                       cascade: MTLTexture? = nil,
                        hudTexture: MTLTexture?, targetWidth: Int, targetHeight: Int) {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
             Exit.operational("Metal could not create the present render encoder.")
@@ -67,6 +68,8 @@ public final class PresentPass {
         }
         encoder.setRenderPipelineState(tonemap)
         encoder.setFragmentTexture(hdr, index: 0)
+        encoder.setFragmentTexture(cascade ?? hdr, index: 1)
+        uniforms.debugView = cascade == nil ? 0 : 1
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<PresentUniformsSwift>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         if let hudTexture {

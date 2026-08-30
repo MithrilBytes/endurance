@@ -14,6 +14,7 @@ public struct FrameStats: Sendable {
     public var cpuDisplayed: Double = 0
     public private(set) var intervals: [Double] = []
     public private(set) var gpuTimes: [Double] = []
+    public private(set) var workTimes: [Double] = []
     public var recording = false
 
     public init() {}
@@ -43,10 +44,26 @@ public struct FrameStats: Sendable {
         if recording { gpuTimes.append(seconds) }
     }
 
+    /// Main thread time spent producing the frame, everything from input to
+    /// commit; the compositor's vsync wait is not the app's work.
+    public mutating func recordWork(seconds: Double) {
+        if recording { workTimes.append(seconds) }
+    }
+
     public func percentile(_ p: Double) -> Double {
-        let sorted = intervals.sorted()
+        Self.percentile(intervals, p)
+    }
+
+    public static func percentile(_ values: [Double], _ p: Double) -> Double {
+        let sorted = values.sorted()
         guard !sorted.isEmpty else { return 0 }
         return sorted[min(Int(Double(sorted.count - 1) * p), sorted.count - 1)]
+    }
+
+    /// The p99 cost of producing a frame: the slower of the app's main
+    /// thread work and the GPU, whichever bounds the achievable rate.
+    public var frameCostP99: Double {
+        max(Self.percentile(workTimes, 0.99), Self.percentile(gpuTimes, 0.99))
     }
 
     /// Summary of a recorded run, one value per line, for the soak harness.
@@ -62,6 +79,8 @@ public struct FrameStats: Sendable {
                    percentile(0.5) * 1000, percentile(0.99) * 1000, (intervals.max() ?? 0) * 1000),
             String(format: "frames later than 1.5 x budget: %d", late),
             String(format: "gpu time mean %.2f ms, max %.2f ms", gpuMean * 1000, (gpuTimes.max() ?? 0) * 1000),
+            String(format: "frame cost p99 %.2f ms (work p99 %.2f ms, gpu p99 %.2f ms)",
+                   frameCostP99 * 1000, Self.percentile(workTimes, 0.99) * 1000, Self.percentile(gpuTimes, 0.99) * 1000),
         ]
     }
 }

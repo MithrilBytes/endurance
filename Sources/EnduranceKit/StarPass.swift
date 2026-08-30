@@ -58,6 +58,9 @@ public final class StarPass {
     private let cascade: MTLRenderPipelineState
     private let debug: MTLRenderPipelineState
     private let context: GpuContext
+    /// Per frame sector origin tables, one per frame in flight.
+    private var originsRing: [MTLBuffer] = []
+    private var ringIndex = 0
 
     public init(context: GpuContext, pixelFormat: MTLPixelFormat = StarPass.pixelFormat) {
         self.context = context
@@ -87,9 +90,15 @@ public final class StarPass {
     /// One draw per live sector out of the shared arena, then one draw for
     /// the whole cascade. Sector origins arrive camera relative, computed in
     /// double on the way in, the floating origin discipline.
+    /// `cascadeTarget` renders the far cascade into its own, typically
+    /// quarter resolution, target: the cascade is smooth glow with sigmas of
+    /// tens of pixels, and its overlapping footprints are pure fill rate, so
+    /// resolution is free to trade away. Nil draws it into `target`, the
+    /// bake and validate path.
     public func encode(_ commandBuffer: MTLCommandBuffer, target: MTLTexture,
                        streamer: Streamer, cascadeStream: CascadeStream?,
                        cameraPosition: SIMD3<Double>, uniforms: FrameUniforms,
+                       cascadeTarget: MTLTexture? = nil,
                        debugSectors: MTLBuffer? = nil, debugCount: Int = 0) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -103,20 +112,34 @@ public final class StarPass {
         var frame = uniforms
         let cell = StarConstants.cellPc.value
         if uniforms.psf.w > 0 {
-            encoder.setRenderPipelineState(stars)
-            encoder.setVertexBuffer(streamer.arena.buffer, offset: 0, index: 0)
-            encoder.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-            encoder.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-            for sector in streamer.live.values where sector.count > 0 {
-                let origin = SIMD3(Double(sector.coordinate.x), Double(sector.coordinate.y),
-                                   Double(sector.coordinate.z)) * cell - cameraPosition
-                var relative = SIMD4(Float(origin.x), Float(origin.y), Float(origin.z), 0)
-                encoder.setVertexBufferOffset(sector.range.offset, index: 0)
-                encoder.setVertexBytes(&relative, length: 16, index: 2)
-                encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: sector.count)
+            let sectors = streamer.live.values.filter { $0.count > 0 }
+            if !sectors.isEmpty {
+                let bytes = sectors.count * MemoryLayout<SIMD4<Float>>.stride
+                if originsRing.count < 3 || originsRing[0].length < bytes {
+                    originsRing = (0..<3).map { _ in
+                        context.makeBuffer(bytes: max(bytes, 16384), label: "sector origins", shared: true)
+                    }
+                }
+                ringIndex = (ringIndex + 1) % originsRing.count
+                let origins = originsRing[ringIndex]
+                let table = origins.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+                for (slot, sector) in sectors.enumerated() {
+                    let origin = SIMD3(Double(sector.coordinate.x), Double(sector.coordinate.y),
+                                       Double(sector.coordinate.z)) * cell - cameraPosition
+                    table[slot] = SIMD4(Float(origin.x), Float(origin.y), Float(origin.z), 0)
+                }
+                encoder.setRenderPipelineState(stars)
+                encoder.setVertexBuffer(streamer.arena.buffer, offset: 0, index: 0)
+                encoder.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                encoder.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                encoder.setVertexBuffer(origins, offset: 0, index: 2)
+                for (slot, sector) in sectors.enumerated() {
+                    encoder.drawPrimitives(type: .point, vertexStart: sector.range.offset / 16,
+                                           vertexCount: sector.count, instanceCount: 1, baseInstance: slot)
+                }
             }
         }
-        if let cascadeStream, cascadeStream.splatCount > 0 {
+        if let cascadeStream, cascadeStream.splatCount > 0, cascadeTarget == nil {
             encoder.setRenderPipelineState(cascade)
             encoder.setVertexBuffer(cascadeStream.activeBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -125,6 +148,26 @@ public final class StarPass {
         }
         encodeDebug(encoder, uniforms: &frame, debugSectors: debugSectors, debugCount: debugCount)
         encoder.endEncoding()
+
+        if let cascadeTarget, let cascadeStream, cascadeStream.splatCount > 0 {
+            let cascadePass = MTLRenderPassDescriptor()
+            cascadePass.colorAttachments[0].texture = cascadeTarget
+            cascadePass.colorAttachments[0].loadAction = .clear
+            cascadePass.colorAttachments[0].storeAction = .store
+            cascadePass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            guard let low = commandBuffer.makeRenderCommandEncoder(descriptor: cascadePass) else {
+                Exit.operational("Metal could not create the cascade render encoder.")
+            }
+            low.label = "cascade"
+            var scaled = uniforms
+            scaled.screen.x *= Float(cascadeTarget.height) / Float(target.height)
+            low.setRenderPipelineState(cascade)
+            low.setVertexBuffer(cascadeStream.activeBuffer, offset: 0, index: 0)
+            low.setVertexBytes(&scaled, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            low.setFragmentBytes(&scaled, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            low.drawPrimitives(type: .point, vertexStart: 0, vertexCount: cascadeStream.splatCount)
+            low.endEncoding()
+        }
     }
 
     private func encodeDebug(_ encoder: MTLRenderCommandEncoder, uniforms frame: inout FrameUniforms,

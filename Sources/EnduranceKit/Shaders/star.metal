@@ -26,11 +26,14 @@ static float4 guardBanded(float4 position) {
 }
 
 vertex PointOut starVertex(uint vid [[vertex_id]],
+                           uint iid [[instance_id]],
                            device const StarVertexIn* stars [[buffer(0)]],
                            constant FrameUniforms& u [[buffer(1)]],
-                           constant float4& sectorOrigin [[buffer(2)]]) {
+                           device const float4* sectorOrigins [[buffer(2)]]) {
+    // The base instance carries the sector's slot in the origins table, so
+    // the whole pass is back to back draws with no state changes between.
     StarVertexIn s = stars[vid];
-    float3 world = float3(s.position) + sectorOrigin.xyz;
+    float3 world = float3(s.position) + sectorOrigins[iid].xyz;
     float d = max(length(world), D_MIN_PC);
     float flux = K_EXPOSURE * exp2(float(s.log2Luminosity)) / (d * d);
     flux = min(flux, FLUX_CLAMP) * u.psf.w;
@@ -81,8 +84,13 @@ vertex PointOut cascadeVertex(uint vid [[vertex_id]],
     float apparentRadius = (s.size * 0.5f) / d;
     float sigmaPx = max(float(PSF_SIGMA_PX), CASCADE_SPLAT_SIGMA * apparentRadius * u.screen.x);
     float sizePx = min(PSF_SUPPORT_SIGMAS * sigmaPx, SPLAT_SIZE_CAP_PX);
+    // A splat too dim for the tone map to show still burns fill rate over
+    // its whole footprint; cull it here.
+    float peak = flux / (PSF_TRUNCATION * 2.0f * M_PI_F * sigmaPx * sigmaPx);
     PointOut out;
-    out.position = guardBanded(u.viewProjection * float4(world, 1.0f));
+    out.position = peak < SPLAT_CULL_LUMA
+        ? float4(0.0f, 0.0f, 2.0f, 1.0f)
+        : guardBanded(u.viewProjection * float4(world, 1.0f));
     out.radiance = float3(CASCADE_CHROMA_R, CASCADE_CHROMA_G, CASCADE_CHROMA_B) * flux;
     out.sigmaPx = sigmaPx;
     out.sizePx = sizePx;

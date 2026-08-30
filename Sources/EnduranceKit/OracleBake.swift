@@ -104,6 +104,8 @@ public enum OracleBake {
             let apparentRadius = splatCell.sizePc * 0.5 / d
             let sigma = max(starSigma, StarConstants.cascadeSplatSigma.value * apparentRadius * pixelsPerRadian)
             let pointSize = min(StarConstants.psfSupportSigmas.value * sigma, StarConstants.splatSizeCapPx.value)
+            let peak = flux / (StarConstants.psfTruncation.value * 2.0 * .pi * sigma * sigma)
+            guard peak >= StarConstants.splatCullLuma.value else { continue }
             splat(world: world, radiance: chroma * flux, sigma: sigma, pointSize: pointSize)
         }
         return (image, edgeRisk)

@@ -5,10 +5,12 @@ import simd
 
 /// Keeps the far cascade's splat buffer current: the octree census is
 /// re-emitted on the worker queue when the camera crosses a finest level
-/// cell, with cell powers cached across rebuilds so a warm rebuild is
-/// enumeration and weights, not field work. Double buffered so the draw
-/// pass never reads a half written table. Splats are 24 bytes: position
-/// relative to the rebuild camera, cell size, radiance power and lod weight.
+/// cell, with cell powers cached worker side across rebuilds so a warm
+/// rebuild is enumeration and weights, not field work. Packing happens on
+/// the worker too; the main actor's install is a memcpy and a swap. Double
+/// buffered so the draw pass never reads a half written table. Splats are
+/// 24 bytes: position relative to the rebuild camera, cell size, radiance
+/// power and lod weight.
 @MainActor
 public final class CascadeStream {
     public static let splatStride = 24
@@ -16,6 +18,11 @@ public final class CascadeStream {
     struct CellKey: Hashable {
         let level: Int
         let cell: SIMD3<Int64>
+    }
+
+    /// Worker confined power cache; only the worker queue touches it.
+    private final class PowerCache: @unchecked Sendable {
+        var powers: [CellKey: Double] = [:]
     }
 
     private let buffers: [MTLBuffer]
@@ -30,7 +37,7 @@ public final class CascadeStream {
     private var building = false
     private let field: DensityField
     private let cap: Int
-    private var powerCache: [CellKey: Double] = [:]
+    private let cache = PowerCache()
     private let worker = DispatchQueue(label: "endurance.cascade", qos: .userInitiated)
 
     public init(context: GpuContext, configuration: Configuration) {
@@ -45,52 +52,27 @@ public final class CascadeStream {
 
     public var activeBuffer: MTLBuffer { buffers[activeIndex] }
 
-    static func build(field: DensityField, camera: SIMD3<Double>, cache: [CellKey: Double])
-        -> (cells: [CascadeCell], fresh: [(CellKey, Double)]) {
-        var localCache = cache
-        var fresh: [(CellKey, Double)] = []
-        let cells = Cascade.census(camera: camera, mode: field.mode) { level, cell in
+    /// Runs on the worker queue: census with the worker's cache, then pack.
+    private nonisolated static func build(field: DensityField, camera: SIMD3<Double>,
+                                          cache: PowerCache, cap: Int) -> (cells: [CascadeCell], packed: [Float]) {
+        var built = Cascade.census(camera: camera, mode: field.mode) { level, cell in
             let key = CellKey(level: level, cell: cell)
-            if let cached = localCache[key] { return cached }
+            if let cached = cache.powers[key] { return cached }
             let power = Cascade.power(field: field, level: level, cell: cell)
-            localCache[key] = power
-            fresh.append((key, power))
+            cache.powers[key] = power
             return power
-        }
-        return (cells, fresh)
-    }
-
-    /// Rebuild when the camera crosses a finest level cell. The whole table
-    /// is a pure function of (seed, camera); the cache keeps a warm rebuild
-    /// to enumeration cost.
-    public func tick(cameraPosition: SIMD3<Double>) {
-        let cell = Cascade.cameraCell(cameraPosition, level: 0)
-        guard cell != builtCell, !building else { return }
-        building = true
-        let field = field
-        let cache = powerCache
-        worker.async {
-            let built = CascadeStream.build(field: field, camera: cameraPosition, cache: cache)
-            Task { @MainActor in
-                self.install(built.cells, freshPowers: built.fresh, camera: cameraPosition, cell: cell)
-            }
-        }
-    }
-
-    private func install(_ built: [CascadeCell], freshPowers: [(CellKey, Double)],
-                         camera: SIMD3<Double>, cell: SIMD3<Int64>?) {
-        for (key, power) in freshPowers {
-            powerCache[key] = power
         }
         // The cache is bounded by forgetting everything when it outgrows
         // several censuses; the next rebuilds warm it again.
-        if powerCache.count > cap * 4 {
-            powerCache.removeAll(keepingCapacity: true)
+        if cache.powers.count > cap * 4 {
+            cache.powers.removeAll(keepingCapacity: true)
         }
-        let clamped = built.count > cap ? Array(built.prefix(cap)) : built
+        if built.count > cap {
+            built = Array(built.prefix(cap))
+        }
         var packed = [Float]()
-        packed.reserveCapacity(clamped.count * 6)
-        for splat in clamped {
+        packed.reserveCapacity(built.count * 6)
+        for splat in built {
             let relative = splat.center - camera
             packed.append(Float(relative.x))
             packed.append(Float(relative.y))
@@ -99,6 +81,28 @@ public final class CascadeStream {
             packed.append(Float(splat.power))
             packed.append(Float(splat.weight))
         }
+        return (built, packed)
+    }
+
+    /// Rebuild when the camera crosses a finest level cell. The whole table
+    /// is a pure function of (seed, camera).
+    public func tick(cameraPosition: SIMD3<Double>) {
+        let cell = Cascade.cameraCell(cameraPosition, level: 0)
+        guard cell != builtCell, !building else { return }
+        building = true
+        let field = field
+        let cache = cache
+        let cap = cap
+        worker.async {
+            let built = CascadeStream.build(field: field, camera: cameraPosition, cache: cache, cap: cap)
+            Task { @MainActor in
+                self.install(built.cells, packed: built.packed, camera: cameraPosition, cell: cell)
+            }
+        }
+    }
+
+    private func install(_ built: [CascadeCell], packed: [Float],
+                         camera: SIMD3<Double>, cell: SIMD3<Int64>?) {
         let inactive = 1 - activeIndex
         packed.withUnsafeBytes { source in
             if source.count > 0 {
@@ -106,17 +110,24 @@ public final class CascadeStream {
             }
         }
         activeIndex = inactive
-        splatCount = clamped.count
-        cells = clamped
+        splatCount = built.count
+        cells = built
         rebuildCamera = camera
         builtCell = cell
         building = false
     }
 
-    /// Synchronous build for bakes, stills and validate.
+    /// Synchronous build for bakes, stills and validate; runs the build on
+    /// the worker queue so the cache stays confined to it.
     public func fill(cameraPosition: SIMD3<Double>) {
-        let built = CascadeStream.build(field: field, camera: cameraPosition, cache: powerCache)
-        install(built.cells, freshPowers: built.fresh, camera: cameraPosition,
+        let field = field
+        let cache = cache
+        let cap = cap
+        var built: (cells: [CascadeCell], packed: [Float])?
+        worker.sync {
+            built = CascadeStream.build(field: field, camera: cameraPosition, cache: cache, cap: cap)
+        }
+        install(built!.cells, packed: built!.packed, camera: cameraPosition,
                 cell: Cascade.cameraCell(cameraPosition, level: 0))
     }
 }

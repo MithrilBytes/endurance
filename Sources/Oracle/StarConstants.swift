@@ -526,6 +526,12 @@ public enum StarConstants {
         source: design,
         note: "A cascade cell's Gaussian footprint sigma as a fraction of its apparent angular radius, floored at the point spread sigma. A near cell renders as a soft glow the size it actually subtends instead of a false star, and adjacent splats overlap enough that the lattice never reads as a dot grid; the Gaussian stays normalized, so the lod and flux accounting is unchanged.")
 
+    public static let splatCullLuma = Constant<Double>(
+        "SPLAT_CULL_LUMA", 2e-7,
+        status: .stylized,
+        source: design,
+        note: "A cascade splat whose peak pixel radiance falls below this is culled in the vertex function: far under the tone map's darkest representable step, but its footprint would still burn fill rate. The near field's underexposed cascade is almost entirely culled by this, which is what keeps the frame budget.")
+
     public static let splatSizeCapPx = Constant<Double>(
         "SPLAT_SIZE_CAP_PX", 500.0,
         status: .stylized,
@@ -631,7 +637,7 @@ public enum StarConstants {
         mrLowCoefficient, mrLowExponent, mrHighExponent, mrKnot, mrHighCoefficient,
         tSun, tClampLow, tClampHigh, chromaTemperatureMax, chromaTemperatureMin,
         kExposure, dMinPc, psfSigmaPx, psfSupportSigmas, psfTruncation, pointGuardNdc, fluxClamp,
-        cascadeSplatSigma, splatSizeCapPx,
+        cascadeSplatSigma, splatCullLuma, splatSizeCapPx,
         webWavelengthPc, webOctaves, webLacunarity, webGain, webFloor, webMeanNorm,
         diskScaleLength, diskScaleHeight, armCount, armPitchDegrees, armContrast, armSharpness,
         bulgeSigmaPc, bulgeWeight, spiralMeanNorm, spiralNormBoxRadiusPc, spiralNormBoxHeightPc,

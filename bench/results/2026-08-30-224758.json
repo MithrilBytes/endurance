@@ -1,0 +1,45 @@
+{
+  "cascade_splats" : 56349,
+  "date" : "2026-08-30-224758",
+  "device" : "Apple M1 Pro",
+  "iterations" : 30,
+  "mode" : "web",
+  "os" : "Version 26.6.2 (Build 25G83)",
+  "output" : [
+    1920,
+    1080
+  ],
+  "passes" : {
+    "draw" : {
+      "max_ms" : 2.3977916571311653,
+      "mean_ms" : 2.2700180551813296,
+      "p50_ms" : 2.2688333410769701
+    },
+    "draw_stars" : {
+      "max_ms" : 1.0864999931072816,
+      "mean_ms" : 1.0652958323286537,
+      "p50_ms" : 1.0726250038715079
+    },
+    "present" : {
+      "max_ms" : 0.097125011961907148,
+      "mean_ms" : 0.089618054820069418,
+      "p50_ms" : 0.089499997557140887
+    },
+    "stream" : {
+      "max_ms" : 0.77600000000000013,
+      "mean_ms" : 0.17550269999999998,
+      "p50_ms" : 0.106792
+    },
+    "upload" : {
+      "max_ms" : 0.00033300000000000002,
+      "mean_ms" : 0.00022636666666666676,
+      "p50_ms" : 0.00020900000000000001
+    }
+  },
+  "preset" : "default",
+  "sectors" : 588,
+  "seed" : "andromeda",
+  "stars" : 1920316,
+  "verdict" : "stream 0.18 ms per sector on the worker, draw 2.27 ms and present 0.09 ms per frame; a 120 Hz period is 8.3 ms and the gpu frame costs 2.36 ms",
+  "version" : "0.2.0"
+}

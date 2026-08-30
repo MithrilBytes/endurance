@@ -37,9 +37,17 @@ static float3 pbrNeutral(float3 color) {
 
 fragment half4 tonemapFragment(FullscreenVertex in [[stage_in]],
                                texture2d<float, access::sample> hdr [[texture(0)]],
+                               texture2d<float, access::sample> cascade [[texture(1)]],
                                constant PresentUniforms& u [[buffer(0)]]) {
     constexpr sampler linearClamp(filter::linear, address::clamp_to_edge);
-    float3 color = hdr.sample(linearClamp, in.uv).rgb * u.exposure;
+    float3 color = hdr.sample(linearClamp, in.uv).rgb;
+    // The far cascade rides in at a quarter of the resolution; it is smooth
+    // glow, so bilinear upsampling costs nothing visible. debugView doubles
+    // as the has-cascade flag from the present encoder.
+    if (u.debugView != 0u) {
+        color += cascade.sample(linearClamp, in.uv).rgb;
+    }
+    color *= u.exposure;
     return half4(half3(pbrNeutral(max(color, 0.0f))), 1.0h);
 }
 

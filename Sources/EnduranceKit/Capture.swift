@@ -36,7 +36,8 @@ public final class Capture {
 
     /// Encode a hud free present of `hdr` into an offscreen target and copy
     /// it to host memory. Returns the readback buffer the GPU fills.
-    public func encodeReadback(_ commandBuffer: MTLCommandBuffer, hdr: MTLTexture) -> Pixels {
+    public func encodeReadback(_ commandBuffer: MTLCommandBuffer, hdr: MTLTexture,
+                               cascade: MTLTexture? = nil) -> Pixels {
         let width = hdr.width, height = hdr.height
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: width, height: height, mipmapped: false)
         descriptor.usage = [.renderTarget, .shaderRead]
@@ -46,7 +47,8 @@ public final class Capture {
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        presentPass.encode(commandBuffer, pass: pass, hdr: hdr, hudTexture: nil, targetWidth: width, targetHeight: height)
+        presentPass.encode(commandBuffer, pass: pass, hdr: hdr, cascade: cascade, hudTexture: nil,
+                           targetWidth: width, targetHeight: height)
 
         let buffer = context.makeBuffer(bytes: width * height * 4, label: "capture readback", shared: true)
         guard let blit = commandBuffer.makeBlitCommandEncoder() else {
@@ -61,8 +63,9 @@ public final class Capture {
 
     /// Interactive screenshot: the completion runs off the main thread once
     /// the GPU is done, with the written path or nil.
-    public func encodeScreenshot(_ commandBuffer: MTLCommandBuffer, hdr: MTLTexture, completion: @escaping @Sendable (URL?) -> Void) {
-        let pixels = encodeReadback(commandBuffer, hdr: hdr)
+    public func encodeScreenshot(_ commandBuffer: MTLCommandBuffer, hdr: MTLTexture,
+                                 cascade: MTLTexture? = nil, completion: @escaping @Sendable (URL?) -> Void) {
+        let pixels = encodeReadback(commandBuffer, hdr: hdr, cascade: cascade)
         let path = Capture.nextScreenshotPath()
         commandBuffer.addCompletedHandler { _ in
             completion(Capture.writePNG(pixels, to: path) ? path : nil)

@@ -93,6 +93,12 @@ enum Bench {
         presentDescriptor.usage = [.renderTarget]
         presentDescriptor.storageMode = .private
         let presented = context.makeTexture(presentDescriptor, label: "bench present")
+        let lowDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: StarPass.pixelFormat,
+                                                                     width: outputWidth / 4, height: outputHeight / 4,
+                                                                     mipmapped: false)
+        lowDescriptor.usage = [.renderTarget, .shaderRead]
+        lowDescriptor.storageMode = .private
+        let cascadeHdr = context.makeTexture(lowDescriptor, label: "bench cascade")
         let rig = CameraRig(mode: .flight, position: spawn, scale: 40)
         let projection = rig.projectionMatrix(aspect: Float(outputWidth) / Float(outputHeight))
         let uniforms = FrameUniforms.make(
@@ -111,14 +117,19 @@ enum Bench {
         passes["upload"] = Timing(uploadSamples)
         passes["draw"] = timeGpu(context: context) { commandBuffer in
             universe.starPass.encode(commandBuffer, target: hdr, streamer: universe.streamer,
-                                     cascadeStream: universe.cascadeStream, cameraPosition: spawn, uniforms: uniforms)
+                                     cascadeStream: universe.cascadeStream, cameraPosition: spawn,
+                                     uniforms: uniforms, cascadeTarget: cascadeHdr)
+        }
+        passes["draw_stars"] = timeGpu(context: context) { commandBuffer in
+            universe.starPass.encode(commandBuffer, target: hdr, streamer: universe.streamer,
+                                     cascadeStream: nil, cameraPosition: spawn, uniforms: uniforms)
         }
         passes["present"] = timeGpu(context: context) { commandBuffer in
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = presented
             pass.colorAttachments[0].loadAction = .dontCare
             pass.colorAttachments[0].storeAction = .store
-            presentPass.encode(commandBuffer, pass: pass, hdr: hdr, hudTexture: nil,
+            presentPass.encode(commandBuffer, pass: pass, hdr: hdr, cascade: cascadeHdr, hudTexture: nil,
                                targetWidth: outputWidth, targetHeight: outputHeight)
         }
         for (name, timing) in passes.sorted(by: { $0.key < $1.key }) {
