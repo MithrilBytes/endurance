@@ -3,6 +3,25 @@ import Metal
 import Oracle
 import simd
 
+/// Swift mirror of CascadeFrame in Shaders/Common.h: twelve current
+/// fractions, twelve build fractions, the parity words.
+public struct CascadeFrameUniforms: Sendable {
+    public var currentFrac = [SIMD4<Float>](repeating: SIMD4(0, 0, 0, 0), count: 12)
+    public var buildFrac = [SIMD4<Float>](repeating: SIMD4(0, 0, 0, 0), count: 12)
+    public var parity = SIMD4<UInt32>(0, 0, 0, 0)
+
+    public init() {}
+
+    public func packedBytes() -> [UInt8] {
+        var out = [UInt8]()
+        out.reserveCapacity(400)
+        currentFrac.withUnsafeBytes { out.append(contentsOf: $0) }
+        buildFrac.withUnsafeBytes { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: parity) { out.append(contentsOf: $0) }
+        return out
+    }
+}
+
 /// Keeps the far cascade's splat buffer current: the octree census is
 /// re-emitted on the worker queue when the camera crosses a finest level
 /// cell, with cell powers cached worker side across rebuilds so a warm
@@ -10,7 +29,8 @@ import simd
 /// the worker too; the main actor's install is a memcpy and a swap. Double
 /// buffered so the draw pass never reads a half written table. Splats are
 /// 24 bytes: position relative to the rebuild camera, cell size, radiance
-/// power and lod weight.
+/// power, and the cell level with its split gate; the cross fade weight is
+/// evaluated live in the vertex function.
 @MainActor
 public final class CascadeStream {
     public static let splatStride = 24
@@ -30,6 +50,10 @@ public final class CascadeStream {
     public private(set) var splatCount = 0
     /// The camera position splat positions are relative to.
     public private(set) var rebuildCamera = SIMD3<Double>(0, 0, 0)
+    /// The build camera's cell per level, the octree frame of reference the
+    /// live weights derive ancestors in.
+    private var buildCamCells: [SIMD3<Int64>] = []
+    private let mode: FieldMode
     /// The CPU copy of what the buffer holds, in buffer order, for picking
     /// and the oracle bake.
     public private(set) var cells: [CascadeCell] = []
@@ -41,12 +65,16 @@ public final class CascadeStream {
     private let worker = DispatchQueue(label: "endurance.cascade", qos: .userInitiated)
 
     public init(context: GpuContext, configuration: Configuration) {
+        mode = configuration.mode
         field = DensityField(mode: configuration.mode, seed: configuration.seed)
         cap = configuration.cascadeSplatCap
         let bytes = cap * CascadeStream.splatStride
+        // Three buffers because up to three frames are in flight: the one
+        // being written must never be one a submitted frame still reads.
         buffers = [
             context.makeBuffer(bytes: bytes, label: "cascade splats a", shared: true),
             context.makeBuffer(bytes: bytes, label: "cascade splats b", shared: true),
+            context.makeBuffer(bytes: bytes, label: "cascade splats c", shared: true),
         ]
     }
 
@@ -79,7 +107,7 @@ public final class CascadeStream {
             packed.append(Float(relative.z))
             packed.append(Float(splat.sizePc))
             packed.append(Float(splat.power))
-            packed.append(Float(splat.weight))
+            packed.append(Float(splat.level | (splat.selfGate ? 16 : 0)))
         }
         return (built, packed)
     }
@@ -103,7 +131,7 @@ public final class CascadeStream {
 
     private func install(_ built: [CascadeCell], packed: [Float],
                          camera: SIMD3<Double>, cell: SIMD3<Int64>?) {
-        let inactive = 1 - activeIndex
+        let inactive = (activeIndex + 1) % buffers.count
         packed.withUnsafeBytes { source in
             if source.count > 0 {
                 buffers[inactive].contents().copyMemory(from: source.baseAddress!, byteCount: source.count)
@@ -113,8 +141,34 @@ public final class CascadeStream {
         splatCount = built.count
         cells = built
         rebuildCamera = camera
+        buildCamCells = (0...Int(StarConstants.cascadeKMax.value)).map { Cascade.cameraCell(camera, level: $0) }
         builtCell = cell
         building = false
+    }
+
+    /// The per frame octree frame of reference for the live weights: per
+    /// level, the current and build camera offsets from the build camera's
+    /// cell origin (small numbers at any absolute position), the build cell
+    /// parity bits, and the mode's split angle in the first slot's w.
+    public func frameUniforms(currentCamera: SIMD3<Double>) -> CascadeFrameUniforms {
+        var uniforms = CascadeFrameUniforms()
+        guard !buildCamCells.isEmpty else { return uniforms }
+        var parity = SIMD3<UInt32>(0, 0, 0)
+        for level in 0...Int(StarConstants.cascadeKMax.value) {
+            let size = Cascade.cellSize(level: level)
+            let cell = buildCamCells[level]
+            let origin = SIMD3(Double(cell.x), Double(cell.y), Double(cell.z)) * size
+            let current = currentCamera - origin
+            let build = rebuildCamera - origin
+            uniforms.currentFrac[level] = SIMD4(Float(current.x), Float(current.y), Float(current.z), 0)
+            uniforms.buildFrac[level] = SIMD4(Float(build.x), Float(build.y), Float(build.z), 0)
+            parity.x |= UInt32(cell.x & 1) << level
+            parity.y |= UInt32(cell.y & 1) << level
+            parity.z |= UInt32(cell.z & 1) << level
+        }
+        uniforms.currentFrac[0].w = Float(Cascade.splitAngle(mode: mode))
+        uniforms.parity = SIMD4(parity.x, parity.y, parity.z, 0)
+        return uniforms
     }
 
     /// Synchronous build for bakes, stills and validate; runs the build on

@@ -36,7 +36,7 @@ struct Options: Sendable {
     var width = 3840
     var height = 2160
     var faceSize = 1024
-    var at = SIMD3<Double>(0, 0, 0)
+    var at: SIMD3<Double>?
     /// Still framing: yaw and pitch in radians.
     var look: (yaw: Double, pitch: Double)?
     /// Still view scale in parsecs; past the cutoff the still is far field.

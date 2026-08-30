@@ -14,6 +14,8 @@ public final class Streamer {
         public let range: VertexArena.Range
         public let count: Int
         public let lambda: Double
+        /// The tick this sector landed on, for the fade in.
+        public let landedFrame: UInt64
     }
 
     /// Per frame generation credit in seconds, and the burst cap a sector
@@ -35,7 +37,10 @@ public final class Streamer {
     private var costEstimate = 0.001
     private var cameraSector = SIMD3<Int64>(Int64.max, Int64.max, Int64.max)
     private var deferredFrees: [(after: UInt64, range: VertexArena.Range)] = []
-    private var frame: UInt64 = 0
+    public private(set) var frame: UInt64 = 0
+    /// Frames actually committed to the GPU; ticks without a drawable do
+    /// not advance it, so a deferred free can never race an in flight draw.
+    private var committedFrame: UInt64 = 0
     public private(set) var paused = false
     public private(set) var droppedForSpace = 0
     /// Sectors wanted but not yet live, the hud's stream queue depth.
@@ -74,10 +79,6 @@ public final class Streamer {
     /// budget.
     public func tick(cameraPosition: SIMD3<Double>, viewScale: Double) {
         frame += 1
-        while let first = deferredFrees.first, first.after <= frame {
-            arena.free(first.range)
-            deferredFrees.removeFirst()
-        }
         if paused {
             if viewScale < StarConstants.starsCutoffPc.value / StarConstants.starsCutoffHysteresis.value {
                 paused = false
@@ -96,7 +97,7 @@ public final class Streamer {
             let delta = SIMD3(Double(coordinate.x - center.x), Double(coordinate.y - center.y), Double(coordinate.z - center.z))
             if simd_length(delta) > evictRadius {
                 live[coordinate] = nil
-                deferredFrees.append((after: frame + 3, range: sector.range))
+                deferredFrees.append((after: committedFrame + 3, range: sector.range))
             }
         }
 
@@ -162,7 +163,38 @@ public final class Streamer {
             }
         }
         live[realization.coordinate] = LiveSector(coordinate: realization.coordinate, range: range,
-                                                  count: realization.vertices.count, lambda: realization.lambda)
+                                                  count: realization.vertices.count, lambda: realization.lambda,
+                                                  landedFrame: frame)
+    }
+
+    /// A sector's draw progress in [0, 1]: it matures over a quarter second
+    /// after landing, and retires toward the eviction shell, so streaming
+    /// churn during fast travel never steps the frame's luminance. The star
+    /// vertex shapes the progress per star so displayed brightness, not
+    /// linear flux, ramps evenly; a bright star saturates the tone map at a
+    /// sliver of its flux and would otherwise pop. The offline fill path
+    /// lands sectors mature, so bakes and stills see weight one inside the
+    /// view radius.
+    public static let fadeInFrames = 30.0
+
+    public func fade(of sector: LiveSector, camera: SIMD3<Double>) -> Double {
+        let age = min(Double(frame &- sector.landedFrame) / Streamer.fadeInFrames, 1)
+        let cell = StarConstants.cellPc.value
+        let center = (SIMD3(Double(sector.coordinate.x), Double(sector.coordinate.y),
+                            Double(sector.coordinate.z)) + SIMD3(repeating: 0.5)) * cell
+        let distance = simd_length(center - camera) / cell
+        let far = 1 - Cascade.ramp(distance, from: Double(viewRadius) + 0.4, to: Double(viewRadius) + 1.4)
+        return age * far
+    }
+
+    /// The caller commits a frame's command buffer; frees deferred past the
+    /// frames that could still read them are applied here.
+    public func frameCommitted() {
+        committedFrame += 1
+        while let first = deferredFrees.first, first.after <= committedFrame {
+            arena.free(first.range)
+            deferredFrees.removeFirst()
+        }
     }
 
     /// Bytes evicted but not yet returned to the freelist, still counted in
@@ -196,7 +228,8 @@ public final class Streamer {
                 }
             }
             live[coordinate] = LiveSector(coordinate: coordinate, range: range,
-                                          count: realization.vertices.count, lambda: realization.lambda)
+                                          count: realization.vertices.count, lambda: realization.lambda,
+                                          landedFrame: frame &- UInt64(Streamer.fadeInFrames))
         }
     }
 }

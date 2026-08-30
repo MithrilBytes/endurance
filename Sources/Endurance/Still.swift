@@ -14,14 +14,14 @@ enum Still {
         let configuration = options.configuration
         let universe = Universe(configuration: configuration)
         let context = universe.context
-        let extra = UInt64(options.width) * UInt64(options.height) * 12
+        let extra = UInt64(options.width) * UInt64(options.height) * 16
         if let refusal = context.budget.refusal(bytes: configuration.bytes + extra,
                                                 describing: "A \(options.width) by \(options.height) still at preset \(configuration.preset.rawValue)") {
             Exit.operational(refusal)
         }
-        let spawn = options.at == SIMD3(0, 0, 0) && configuration.mode != .uniform
-            ? Spawn.position(configuration: configuration)
-            : options.at
+        let spawn = options.at ?? (configuration.mode == .uniform
+            ? SIMD3(0, 0, 0)
+            : Spawn.position(configuration: configuration))
         let cutoff = StarConstants.starsCutoffPc.value
         let starFade = 1 - Cascade.ramp(options.scale, from: cutoff * (1 - StarConstants.lodFadeFrac.value), to: cutoff)
         if starFade > 0 {

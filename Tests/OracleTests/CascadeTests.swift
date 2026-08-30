@@ -57,11 +57,27 @@ import Testing
         let cells = Cascade.cells(field: uniformField, camera: camera)
         let splitAngle = StarConstants.cascadeSplitDegrees.value * .pi / 180
         let band = splitAngle * (1 + StarConstants.lodFadeFrac.value)
-        for entry in cells where entry.level > 0 && entry.weight == 1 {
+        for entry in cells where entry.level > 0 && entry.weight == 1 && entry.selfGate {
             let size = Cascade.cellSize(level: entry.level)
             let center = (SIMD3(Double(entry.cell.x), Double(entry.cell.y), Double(entry.cell.z)) + 0.5) * size
             let angle = Cascade.apparentAngle(center: center, size: size, camera: camera)
             #expect(angle <= band + 1e-9, "level \(entry.level) cell at angle \(angle)")
+        }
+    }
+
+    @Test func liveWeightMatchesTheCensusAndMovesContinuously() {
+        let field = DensityField(mode: .uniform, seed: 1)
+        let camera = SIMD3(40.0, -20.0, 10.0)
+        let cells = Cascade.cells(field: field, camera: camera)
+        var stream = Substream(cellKey: 33, index: 7)
+        for _ in 0..<200 {
+            let entry = cells[Int(stream.uniform() * Double(cells.count))]
+            let live = Cascade.liveWeight(level: entry.level, cell: entry.cell, selfGate: entry.selfGate,
+                                          camera: camera, mode: .uniform)
+            #expect(abs(live - entry.weight) < 1e-12)
+            let nudged = Cascade.liveWeight(level: entry.level, cell: entry.cell, selfGate: entry.selfGate,
+                                            camera: camera + SIMD3(0.5, -0.3, 0.2), mode: .uniform)
+            #expect(abs(nudged - entry.weight) < 0.02, "weight moved \(abs(nudged - entry.weight))")
         }
     }
 

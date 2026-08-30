@@ -290,6 +290,10 @@
 // Status: stylized. Source: endurance design choice, see note.
 #define CASCADE_REFINE_SB (500.0f)
 
+// Root region half width in top level cells; the reach of the far field, about 295 kpc. Roots fade by distance to the box edge because they have no ancestors to ramp them in.
+// Status: stylized. Source: endurance design choice, see note.
+#define CASCADE_ROOT_HALF (4u)
+
 // Hard bound on emitted splats, sizing the buffers; above the worst measured census so no camera position can overrun it.
 // Status: contract. Source: endurance design choice, see note.
 #define CASCADE_SPLAT_CAP (131072u)

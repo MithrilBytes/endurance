@@ -514,6 +514,12 @@ public enum StarConstants {
         source: design,
         note: "The spiral's split threshold. An island galaxy is one bright compact object on black, so the surface brightness gate already prunes almost everything and the survivors can afford fine angular resolution; the space filling fields stay at CASCADE_SPLIT_DEG because fog needs none.")
 
+    public static let cascadeRootHalf = Constant<UInt32>(
+        "CASCADE_ROOT_HALF", 4,
+        status: .stylized,
+        source: design,
+        note: "Root region half width in top level cells; the reach of the far field, about 295 kpc. Roots fade by distance to the box edge because they have no ancestors to ramp them in.")
+
     public static let cascadeSplatCap = Constant<UInt32>(
         "CASCADE_SPLAT_CAP", 131072,
         status: .contract,
@@ -645,7 +651,7 @@ public enum StarConstants {
         zoomDetent, zoomDampMs, zoomClampMin, zoomClampMax, speedPerScale, boostFactor,
         pickConeDegrees, fovYDegrees,
         starsCutoffPc, starsCutoffHysteresis, cascadeKMax,
-        cascadeSplitDegrees, spiralSplitDegrees, cascadeRefineSurface, cascadeSplatCap,
+        cascadeSplitDegrees, spiralSplitDegrees, cascadeRefineSurface, cascadeRootHalf, cascadeSplatCap,
         cascadeNearGain, cascadeFarGain, spiralNearGain, spiralFarGain,
         cascadeSampleLevel, cascadeSamplesPerAxis,
         cascadeChromaR, cascadeChromaG, cascadeChromaB, lodFadeFrac,

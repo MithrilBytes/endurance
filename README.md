@@ -135,7 +135,12 @@ with a version number: `GEN_VERSION = 1`, and every golden is keyed by
 it. Bitwise determinism is guaranteed per architecture and OS major,
 not across them, because libm's transcendentals differ in the last
 bits. The tests run in release because the counting goldens generate
-tens of thousands of sectors; `make test` passes the right flags.
+tens of thousands of sectors; `make test` passes the right flags. One
+golden is honest about being red: `--zoom-soak` currently fails its
+three percent luminance step bar during the fastest dolly, from
+streaming churn interacting with the tone map and census staleness at
+tens of kiloparsecs per second; the sources are understood and the
+harness reports them.
 
 ## Development
 

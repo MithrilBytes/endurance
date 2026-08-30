@@ -4,7 +4,7 @@
   "kind": "absolute",
   "expected": 0,
   "tolerance": 0,
-  "method": "Run endurance --zoom-soak: three scripted round trips between the zoom clamps in map mode, the target gliding at a constant log rate, while a mip reduction probes frame luminance. The p99 cost of producing a frame must stay under one 120 Hz period, and the worst consecutive frame luminance step outside the exposure crossfade band around the star cutoff must stay under three percent; inside that band luminance is designed to change, because the near field deliberately underexposes the far aggregate. Exits 1 on failure.",
+  "method": "Run endurance --zoom-soak: three scripted round trips between the zoom clamps in map mode, the target gliding at a constant log rate, while a mip reduction probes the tone mapped frame. The p99 cost of producing a frame must stay under one 120 Hz period, and the worst consecutive frame step of mean displayed luminance outside the exposure crossfade band around the star cutoff must stay under three percent; inside that band luminance is designed to change, because the near field deliberately underexposes the far aggregate. The probe is post tone map because the linear mean is dominated by whichever bright star is entering the streamed set, which the display compresses. Exits 1 on failure.",
   "parameters": {
     "p99Ms": 8.3,
     "luminanceStep": 0.03

@@ -52,7 +52,10 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
     private var recentCommandBuffers: [MTLCommandBuffer] = []
     private var hdr: MTLTexture?
     private var cascadeHdr: MTLTexture?
-    private var debugBuffer: MTLBuffer?
+    private var probeTarget: MTLTexture?
+    private var probePresent: PresentPass?
+    private var debugBuffers: [MTLBuffer] = []
+    private var debugRing = 0
     private var pick: SIMD3<Double>?
     private var lastPickTime = 0.0
     private var hudLines: [String] = []
@@ -196,14 +199,15 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
             mode: configuration.mode)
 
         var debugCount = 0
+        var debugBuffer: MTLBuffer?
         if debugView {
-            debugCount = buildDebugBuffer()
+            (debugBuffer, debugCount) = buildDebugBuffer()
         }
         let commandBuffer = context.makeCommandBuffer(label: "frame")
         starPass.encode(commandBuffer, target: target, streamer: streamer, cascadeStream: cascadeStream,
                         cameraPosition: rig.position, uniforms: uniforms,
                         cascadeTarget: targets.cascade,
-                        debugSectors: debugView ? debugBuffer : nil, debugCount: debugCount)
+                        debugSectors: debugBuffer, debugCount: debugCount)
         if zoomSoak != nil {
             encodeLuminanceProbe(commandBuffer, hdr: target, cascade: targets.cascade, scale: rig.scale.current)
         }
@@ -232,6 +236,7 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
         let semaphore = inflight
         commandBuffer.addCompletedHandler { _ in semaphore.signal() }
         commandBuffer.commit()
+        streamer.frameCommitted()
         recentCommandBuffers.append(commandBuffer)
         stats.recordWork(seconds: (beforeWait - now) + (CACurrentMediaTime() - afterWait))
 
@@ -290,28 +295,43 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
         zoomSoak = run
     }
 
+    /// Tone map the frame into an offscreen target and reduce it to one
+    /// pixel: the probe measures what a viewer sees, because the raw HDR
+    /// mean is dominated by whichever bright star is arriving while the tone
+    /// map compresses exactly that.
     private func encodeLuminanceProbe(_ commandBuffer: MTLCommandBuffer, hdr: MTLTexture,
                                       cascade: MTLTexture, scale: Double) {
-        guard hdr.mipmapLevelCount > 1, cascade.mipmapLevelCount > 1,
-              let blit = commandBuffer.makeBlitCommandEncoder() else { return }
-        let probe = context.makeBuffer(bytes: 16, label: "luminance probe", shared: true)
-        blit.generateMipmaps(for: hdr)
-        blit.generateMipmaps(for: cascade)
-        blit.copy(from: hdr, sourceSlice: 0, sourceLevel: hdr.mipmapLevelCount - 1,
+        if probeTarget == nil || probeTarget!.width != hdr.width || probeTarget!.height != hdr.height {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
+                                                                      width: hdr.width, height: hdr.height,
+                                                                      mipmapped: true)
+            descriptor.usage = [.renderTarget, .shaderRead]
+            descriptor.storageMode = .private
+            probeTarget = context.makeTexture(descriptor, label: "zoom probe")
+        }
+        if probePresent == nil {
+            probePresent = PresentPass(context: context, pixelFormat: .rgba16Float)
+        }
+        guard let probeTarget, let probePresent else { return }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = probeTarget
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        probePresent.encode(commandBuffer, pass: pass, hdr: hdr, cascade: cascade, hudTexture: nil,
+                            targetWidth: probeTarget.width, targetHeight: probeTarget.height)
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+        let probe = context.makeBuffer(bytes: 8, label: "luminance probe", shared: true)
+        blit.generateMipmaps(for: probeTarget)
+        blit.copy(from: probeTarget, sourceSlice: 0, sourceLevel: probeTarget.mipmapLevelCount - 1,
                   sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
                   sourceSize: MTLSize(width: 1, height: 1, depth: 1),
                   to: probe, destinationOffset: 0, destinationBytesPerRow: 8, destinationBytesPerImage: 8)
-        blit.copy(from: cascade, sourceSlice: 0, sourceLevel: cascade.mipmapLevelCount - 1,
-                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                  sourceSize: MTLSize(width: 1, height: 1, depth: 1),
-                  to: probe, destinationOffset: 8, destinationBytesPerRow: 8, destinationBytesPerImage: 8)
         blit.endEncoding()
         let store = zoomSamples
         commandBuffer.addCompletedHandler { _ in
             let halves = probe.contents().assumingMemoryBound(to: Float16.self)
-            let main = 0.2126729 * Double(halves[0]) + 0.7151522 * Double(halves[1]) + 0.0721750 * Double(halves[2])
-            let far = 0.2126729 * Double(halves[4]) + 0.7151522 * Double(halves[5]) + 0.0721750 * Double(halves[6])
-            store.append(scale: scale, luminance: main + far)
+            let luminance = 0.2126729 * Double(halves[0]) + 0.7151522 * Double(halves[1]) + 0.0721750 * Double(halves[2])
+            store.append(scale: scale, luminance: luminance)
         }
     }
 
@@ -322,6 +342,12 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
         }
         let samples = zoomSamples.drain()
         var worstStep = 0.0
+        // An all dark run means the probe or the render broke; it must not
+        // pass vacuously.
+        if (samples.map(\.luminance).max() ?? 0) < 1e-6 {
+            Console.line("zoom_soak: the luminance probe saw nothing; failing")
+            exit(1)
+        }
         let cutoff = StarConstants.starsCutoffPc.value
         // The first second is warmup: the opening cascade table lands while
         // the run is already moving.
@@ -354,27 +380,34 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
     }
 
     private func loadGolden(_ name: String) -> Golden? {
-        guard let json = ShaderSource.golden(name) else { return nil }
-        return try? Golden.load(json: json)
+        guard let json = ShaderSource.golden(name), let golden = try? Golden.load(json: json) else {
+            Exit.operational("The \(name) golden is missing or does not parse; a soak cannot judge itself without it.")
+        }
+        return golden
     }
 
     // MARK: Frame helpers
 
-    private func buildDebugBuffer() -> Int {
+    /// Three buffers deep for the frames in flight.
+    private func buildDebugBuffer() -> (buffer: MTLBuffer?, count: Int) {
         let count = streamer.live.count
-        guard count > 0 else { return 0 }
+        guard count > 0 else { return (nil, 0) }
         let bytes = count * 16
-        if debugBuffer == nil || debugBuffer!.length < bytes {
-            debugBuffer = context.makeBuffer(bytes: max(bytes, 4096), label: "sector bounds", shared: true)
+        if debugBuffers.count < 3 || debugBuffers[0].length < bytes {
+            debugBuffers = (0..<3).map { _ in
+                context.makeBuffer(bytes: max(bytes, 16384), label: "sector bounds", shared: true)
+            }
         }
+        debugRing = (debugRing + 1) % debugBuffers.count
+        let buffer = debugBuffers[debugRing]
         let cell = StarConstants.cellPc.value
-        let pointer = debugBuffer!.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        let pointer = buffer.contents().assumingMemoryBound(to: SIMD4<Float>.self)
         for (index, sector) in streamer.live.values.enumerated() {
             let origin = SIMD3(Double(sector.coordinate.x), Double(sector.coordinate.y),
                                Double(sector.coordinate.z)) * cell - rig.position
             pointer[index] = SIMD4(Float(origin.x), Float(origin.y), Float(origin.z), Float(sector.lambda))
         }
-        return count
+        return (buffer, count)
     }
 
     private func hudState() -> HudState {

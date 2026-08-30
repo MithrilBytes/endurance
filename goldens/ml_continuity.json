@@ -3,7 +3,7 @@
   "claim": "L(m) relative gap at knots 0.43, 2, 55",
   "kind": "absolute",
   "expected": 0,
-  "tolerance": 1e-6,
+  "tolerance": 1e-06,
   "method": "Evaluate each adjacent pair of mass luminosity segments at its knot with the derived coefficients and report the largest relative gap. The coefficients are solved for continuity, so the gap measures only floating point residue.",
-  "parameters": { "knots": 3 }
+  "parameters": {}
 }

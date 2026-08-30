@@ -12,7 +12,9 @@ public struct FrameUniforms: Sendable {
     /// radius in parsecs.
     public var cascadeDelta: SIMD4<Float>
     /// x: pixels per radian at the viewport center, y: near cascade gain,
-    /// z: far cascade gain for the active field mode.
+    /// z: far cascade gain for the active field mode, w: the target's pixel
+    /// area relative to the display, which rescales per pixel radiance when
+    /// the cascade renders at reduced resolution.
     public var screen: SIMD4<Float>
 
     /// Pixels per radian for a viewport of the given height at the given
@@ -43,7 +45,7 @@ public struct FrameUniforms: Sendable {
             viewProjection: viewProjection,
             psf: SIMD4(Float(pointSize), 0, Float(sigma), Float(starFade)),
             cascadeDelta: SIMD4(cascadeDelta.x, cascadeDelta.y, cascadeDelta.z, Float(exclusionRadius)),
-            screen: SIMD4(Float(pixelsPerRadian), Float(gains.near), Float(gains.far), 0))
+            screen: SIMD4(Float(pixelsPerRadian), Float(gains.near), Float(gains.far), 1))
     }
 }
 
@@ -112,7 +114,13 @@ public final class StarPass {
         var frame = uniforms
         let cell = StarConstants.cellPc.value
         if uniforms.psf.w > 0 {
-            let sectors = streamer.live.values.filter { $0.count > 0 }
+            // Lexicographic sector order: additive blending rounds in
+            // submission order, and bit reproducible renders are the
+            // contract, so dictionary order is not acceptable here.
+            let sectors = streamer.live.values.filter { $0.count > 0 }.sorted {
+                ($0.coordinate.x, $0.coordinate.y, $0.coordinate.z)
+                    < ($1.coordinate.x, $1.coordinate.y, $1.coordinate.z)
+            }
             if !sectors.isEmpty {
                 let bytes = sectors.count * MemoryLayout<SIMD4<Float>>.stride
                 if originsRing.count < 3 || originsRing[0].length < bytes {
@@ -126,7 +134,8 @@ public final class StarPass {
                 for (slot, sector) in sectors.enumerated() {
                     let origin = SIMD3(Double(sector.coordinate.x), Double(sector.coordinate.y),
                                        Double(sector.coordinate.z)) * cell - cameraPosition
-                    table[slot] = SIMD4(Float(origin.x), Float(origin.y), Float(origin.z), 0)
+                    table[slot] = SIMD4(Float(origin.x), Float(origin.y), Float(origin.z),
+                                        Float(streamer.fade(of: sector, camera: cameraPosition)))
                 }
                 encoder.setRenderPipelineState(stars)
                 encoder.setVertexBuffer(streamer.arena.buffer, offset: 0, index: 0)
@@ -140,16 +149,18 @@ public final class StarPass {
             }
         }
         if let cascadeStream, cascadeStream.splatCount > 0, cascadeTarget == nil {
+            let octree = cascadeStream.frameUniforms(currentCamera: cameraPosition).packedBytes()
             encoder.setRenderPipelineState(cascade)
             encoder.setVertexBuffer(cascadeStream.activeBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             encoder.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            encoder.setVertexBytes(octree, length: octree.count, index: 3)
             encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: cascadeStream.splatCount)
         }
         encodeDebug(encoder, uniforms: &frame, debugSectors: debugSectors, debugCount: debugCount)
         encoder.endEncoding()
 
-        if let cascadeTarget, let cascadeStream, cascadeStream.splatCount > 0 {
+        if let cascadeTarget {
             let cascadePass = MTLRenderPassDescriptor()
             cascadePass.colorAttachments[0].texture = cascadeTarget
             cascadePass.colorAttachments[0].loadAction = .clear
@@ -159,12 +170,24 @@ public final class StarPass {
                 Exit.operational("Metal could not create the cascade render encoder.")
             }
             low.label = "cascade"
+            guard let cascadeStream, cascadeStream.splatCount > 0 else {
+                // The clear alone: the present pass composites this target
+                // unconditionally, and an uninitialized texture is garbage.
+                low.endEncoding()
+                return
+            }
             var scaled = uniforms
-            scaled.screen.x *= Float(cascadeTarget.height) / Float(target.height)
+            let ratio = Float(cascadeTarget.height) / Float(target.height)
+            scaled.screen.x *= ratio
+            // A low resolution pixel covers 1 over ratio squared display
+            // pixels; dividing the radiance keeps the composite correct.
+            scaled.screen.w = ratio * ratio
+            let octree = cascadeStream.frameUniforms(currentCamera: cameraPosition).packedBytes()
             low.setRenderPipelineState(cascade)
             low.setVertexBuffer(cascadeStream.activeBuffer, offset: 0, index: 0)
             low.setVertexBytes(&scaled, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             low.setFragmentBytes(&scaled, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            low.setVertexBytes(octree, length: octree.count, index: 3)
             low.drawPrimitives(type: .point, vertexStart: 0, vertexCount: cascadeStream.splatCount)
             low.endEncoding()
         }
@@ -195,6 +218,8 @@ public final class StarPass {
         encoder.label = "raw stars"
         var frame = uniforms
         var relative = origin
+        // The origin's w is the streaming fade; raw draws are mature.
+        relative.w = 1
         encoder.setRenderPipelineState(stars)
         encoder.setVertexBuffer(vertices, offset: 0, index: 0)
         encoder.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)

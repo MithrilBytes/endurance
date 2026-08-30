@@ -15,13 +15,25 @@ struct StarVertexIn {
 };
 
 // One far cascade splat, 24 bytes: cell center relative to the rebuild
-// camera, cell size, radiance power in solar luminosities, and the lod
-// cross fade weight computed at build time.
+// camera, cell size, radiance power in solar luminosities, and the cell's
+// level with its split gate in bit four. The lod cross fade is computed
+// live in the vertex function from the octree's lattice arithmetic.
 struct CascadeSplatIn {
     packed_float3 position;
     float size;
     float power;
-    float weight;
+    float levelGate;
+};
+
+// Per frame octree frame of reference: for every level, the current and
+// build camera offsets from the build camera's cell origin, and the build
+// camera cell parity bits per axis, so ancestor cells derive exactly from
+// integer arithmetic at any absolute camera position.
+#define CASCADE_LEVEL_COUNT (12)
+struct CascadeFrame {
+    float4 currentFrac[CASCADE_LEVEL_COUNT];
+    float4 buildFrac[CASCADE_LEVEL_COUNT];
+    uint4 parity;
 };
 
 // Per frame uniforms shared by the star and cascade draws.
@@ -33,7 +45,8 @@ struct FrameUniforms {
     // x: rebuild camera minus current camera x, y, z; w: star exclusion
     // radius in parsecs for the cascade.
     float4 cascadeDelta;
-    // x: pixels per radian at the viewport center, for cascade footprints.
+    // x: pixels per radian at the viewport center, y: near cascade gain,
+    // z: far gain, w: target pixel area relative to the display.
     float4 screen;
 };
 

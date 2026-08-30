@@ -72,9 +72,14 @@ public enum OracleBake {
         }
 
         let vertices = universe.streamer.arena.buffer.contents()
-        for sector in universe.streamer.live.values where sector.count > 0 && includeStars {
+        let sortedSectors = universe.streamer.live.values.sorted {
+            ($0.coordinate.x, $0.coordinate.y, $0.coordinate.z)
+                < ($1.coordinate.x, $1.coordinate.y, $1.coordinate.z)
+        }
+        for sector in sortedSectors where sector.count > 0 && includeStars {
             let origin = SIMD3(Double(sector.coordinate.x), Double(sector.coordinate.y),
                                Double(sector.coordinate.z)) * cell - position
+            let sectorFade = Float(universe.streamer.fade(of: sector, camera: position))
             let base = vertices.advanced(by: sector.range.offset).assumingMemoryBound(to: StarVertex.self)
             for i in 0..<sector.count {
                 let star = base[i]
@@ -82,6 +87,10 @@ public enum OracleBake {
                 let d = max(Double(simd_length(world)), StarConstants.dMinPc.value)
                 var flux = StarConstants.kExposure.value * exp2(Double(star.log2Luminosity)) / (d * d)
                 flux = min(flux, StarConstants.fluxClamp.value)
+                let t = Double(sectorFade)
+                if t < 1 {
+                    flux = min(flux * t, t / max(1 - t, 1e-4))
+                }
                 let radiance = SIMD3(Double(star.cr), Double(star.cg), Double(star.cb)) * flux
                 splat(world: world, radiance: radiance, sigma: starSigma,
                       pointSize: StarConstants.psfSupportSigmas.value * starSigma)

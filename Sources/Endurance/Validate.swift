@@ -250,6 +250,10 @@ enum Validate {
             }
             previous = luminance
         }
+        // A dark march means the render broke; it must not pass vacuously.
+        if previous < 1e-9 {
+            return Row(golden: golden, measured: "no luminance reached the probe", passed: false)
+        }
         return Row(golden: golden, measured: String(format: "worst luminance step %.4f", worst),
                    passed: golden.passes(worst))
     }
