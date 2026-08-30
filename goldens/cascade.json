@@ -1,0 +1,9 @@
+{
+  "name": "cascade",
+  "claim": "GPU splat radiance vs oracle analytic, 512 cells across all levels",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 1e-3,
+  "method": "Build the cascade splat buffer the draw pass consumes and compare 512 evenly strided cells' packed radiance power against the oracle's double precision analytic value, reporting the largest relative difference.",
+  "parameters": { "cells": 512 }
+}

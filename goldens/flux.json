@@ -1,0 +1,9 @@
+{
+  "name": "flux",
+  "claim": "frame integrated luminance of one star at d = 10, 20, 40, 80 pc",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 0.02,
+  "method": "Render a single unit chroma star of 1000 solar luminosities through the real point pipeline into a 128 square float target at each distance, integrate the frame's relative luminance, and report the worst relative error against K_EXPOSURE times L over d squared. Because the point spread is normalized, integrated luminance must not depend on the footprint.",
+  "parameters": { "luminosity": 1000, "size": 128 }
+}

@@ -1,0 +1,196 @@
+import Foundation
+import Metal
+import Oracle
+import simd
+
+/// Pass 1: streams sectors around the camera. Generation runs on a worker
+/// queue under a hard amortized budget per frame; sectors are generated
+/// nearest first, land in the arena as a memcpy into shared storage, and are
+/// evicted with hysteresis so boundaries never thrash.
+@MainActor
+public final class Streamer {
+    public struct LiveSector {
+        public let coordinate: SIMD3<Int64>
+        public let range: VertexArena.Range
+        public let count: Int
+        public let lambda: Double
+    }
+
+    /// Per frame generation credit in seconds, and the burst cap a sector
+    /// boundary crossing may spend across at most three frames.
+    static let creditPerFrame = 0.0015
+    static let creditCap = 0.004
+
+    public let arena: VertexArena
+    private let seed: UInt64
+    private let field: DensityField
+    private let massFloor: Double
+    private let viewRadius: Int
+    private let sortedOffsets: [SIMD3<Int64>]
+    private let worker = DispatchQueue(label: "endurance.stream", qos: .userInitiated)
+
+    public private(set) var live: [SIMD3<Int64>: LiveSector] = [:]
+    private var pending: Set<SIMD3<Int64>> = []
+    private var credit = 0.0
+    private var costEstimate = 0.001
+    private var cameraSector = SIMD3<Int64>(Int64.max, Int64.max, Int64.max)
+    private var deferredFrees: [(after: UInt64, range: VertexArena.Range)] = []
+    private var frame: UInt64 = 0
+    public private(set) var paused = false
+    public private(set) var droppedForSpace = 0
+    /// Sectors wanted but not yet live, the hud's stream queue depth.
+    public private(set) var queueDepth = 0
+
+    public init(context: GpuContext, configuration: Configuration) {
+        seed = configuration.seed
+        field = DensityField(mode: configuration.mode, seed: configuration.seed)
+        massFloor = configuration.massFloor
+        viewRadius = configuration.viewRadius
+        arena = VertexArena(context: context, capacity: Int(configuration.arenaBytes))
+        let r = viewRadius
+        var offsets: [SIMD3<Int64>] = []
+        for x in -r...r {
+            for y in -r...r {
+                for z in -r...r where x * x + y * y + z * z <= r * r {
+                    offsets.append(SIMD3(Int64(x), Int64(y), Int64(z)))
+                }
+            }
+        }
+        sortedOffsets = offsets.sorted {
+            simd_length_squared(SIMD3<Double>(Double($0.x), Double($0.y), Double($0.z)))
+                < simd_length_squared(SIMD3<Double>(Double($1.x), Double($1.y), Double($1.z)))
+        }
+    }
+
+    public static func sector(of position: SIMD3<Double>) -> SIMD3<Int64> {
+        let cell = StarConstants.cellPc.value
+        return SIMD3(Int64((position.x / cell).rounded(.down)),
+                     Int64((position.y / cell).rounded(.down)),
+                     Int64((position.z / cell).rounded(.down)))
+    }
+
+    /// Advance one frame: refill credit, apply the streaming pause with
+    /// hysteresis, evict, and dispatch nearest first generation within the
+    /// budget.
+    public func tick(cameraPosition: SIMD3<Double>, viewScale: Double) {
+        frame += 1
+        while let first = deferredFrees.first, first.after <= frame {
+            arena.free(first.range)
+            deferredFrees.removeFirst()
+        }
+        if paused {
+            if viewScale < StarConstants.starsCutoffPc.value / StarConstants.starsCutoffHysteresis.value {
+                paused = false
+            }
+        } else if viewScale > StarConstants.starsCutoffPc.value {
+            paused = true
+        }
+        credit = min(credit + Streamer.creditPerFrame, Streamer.creditCap)
+        let center = Streamer.sector(of: cameraPosition)
+        cameraSector = center
+
+        // Evict beyond the view radius plus hysteresis. Frees are deferred
+        // three frames so no in flight draw reads recycled memory.
+        let evictRadius = Double(viewRadius) + 1.5
+        for (coordinate, sector) in live {
+            let delta = SIMD3(Double(coordinate.x - center.x), Double(coordinate.y - center.y), Double(coordinate.z - center.z))
+            if simd_length(delta) > evictRadius {
+                live[coordinate] = nil
+                deferredFrees.append((after: frame + 3, range: sector.range))
+            }
+        }
+
+        var wantedNotLive = 0
+        guard !paused else {
+            queueDepth = 0
+            return
+        }
+        for offset in sortedOffsets {
+            let coordinate = center &+ offset
+            if live[coordinate] == nil && !pending.contains(coordinate) { wantedNotLive += 1 }
+        }
+        queueDepth = wantedNotLive + pending.count
+
+        for offset in sortedOffsets {
+            guard credit >= costEstimate, pending.count < 3 else { break }
+            let coordinate = center &+ offset
+            guard live[coordinate] == nil, !pending.contains(coordinate) else { continue }
+            pending.insert(coordinate)
+            credit -= costEstimate
+            dispatch(coordinate)
+        }
+    }
+
+    private func dispatch(_ coordinate: SIMD3<Int64>) {
+        let seed = seed
+        let field = field
+        let massFloor = massFloor
+        worker.async {
+            let clock = ContinuousClock()
+            var realization: SectorRealization?
+            let elapsed = clock.measure {
+                realization = SectorGenerator.generate(seed: seed, coordinate: coordinate,
+                                                       field: field, massFloor: massFloor)
+            }
+            let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+            let generated = realization!
+            Task { @MainActor in
+                self.land(generated, cost: seconds)
+            }
+        }
+    }
+
+    private func land(_ realization: SectorRealization, cost: Double) {
+        pending.remove(realization.coordinate)
+        // Correct the estimate and settle the difference against the credit.
+        credit -= cost - costEstimate
+        costEstimate = 0.8 * costEstimate + 0.2 * cost
+        let center = cameraSector
+        let delta = SIMD3(Double(realization.coordinate.x - center.x),
+                          Double(realization.coordinate.y - center.y),
+                          Double(realization.coordinate.z - center.z))
+        guard simd_length(delta) <= Double(viewRadius) + 0.5, !paused else { return }
+        let bytes = realization.vertices.count * 16
+        guard let range = arena.allocate(bytes: bytes) else {
+            droppedForSpace += 1
+            return
+        }
+        if bytes > 0 {
+            realization.vertices.withUnsafeBytes { source in
+                arena.buffer.contents().advanced(by: range.offset)
+                    .copyMemory(from: source.baseAddress!, byteCount: bytes)
+            }
+        }
+        live[realization.coordinate] = LiveSector(coordinate: realization.coordinate, range: range,
+                                                  count: realization.vertices.count, lambda: realization.lambda)
+    }
+
+    public var liveStarCount: Int {
+        live.values.reduce(0) { $0 + $1.count }
+    }
+
+    /// Wait until every wanted sector is live, for bakes and stills. The
+    /// interactive budget does not apply; this is the offline path.
+    public func fill(around position: SIMD3<Double>) {
+        let center = Streamer.sector(of: position)
+        for offset in sortedOffsets {
+            let coordinate = center &+ offset
+            guard live[coordinate] == nil else { continue }
+            let realization = SectorGenerator.generate(seed: seed, coordinate: coordinate,
+                                                       field: field, massFloor: massFloor)
+            let bytes = realization.vertices.count * 16
+            guard let range = arena.allocate(bytes: bytes) else {
+                droppedForSpace += 1
+                continue
+            }
+            if bytes > 0 {
+                realization.vertices.withUnsafeBytes { source in
+                    arena.buffer.contents().advanced(by: range.offset)
+                        .copyMemory(from: source.baseAddress!, byteCount: bytes)
+                }
+            }
+            live[coordinate] = LiveSector(coordinate: coordinate, range: range,
+                                          count: realization.vertices.count, lambda: realization.lambda)
+        }
+    }
+}

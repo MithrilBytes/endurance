@@ -295,7 +295,19 @@ public enum StarConstants {
         "PSF_SUPPORT_SIGMAS", 6.0,
         status: .stylized,
         source: design,
-        note: "Point primitive side in sigmas. The Gaussian is renormalized for the truncation (erf of 3 over root 2, squared, is 0.99461) so integrated frame luminance stays within the flux golden's bar at any subpixel offset.")
+        note: "Point primitive side in sigmas. The Gaussian is renormalized for the truncation so integrated frame luminance stays within the flux golden's bar at any subpixel offset.")
+
+    public static let psfTruncation = Constant<Double>(
+        "PSF_TRUNCATION", 0.9946076967722628,
+        status: .derived,
+        source: design,
+        note: "Integral of the unit Gaussian over the six sigma point square: erf of 3 over root 2, squared. Dividing by it makes the truncated point spread integrate to one.")
+
+    public static let pointGuardNdc = Constant<Double>(
+        "POINT_GUARD_NDC", 1.4,
+        status: .contract,
+        source: design,
+        note: "Point primitives whose center leaves this multiple of the clip volume are culled in the vertex function. Hardware guard bands cull wide points at a device specific boundary, measured at 1.5 on M1 Pro; culling ourselves inside it makes the render deterministic across devices and lets the oracle rasterizer mirror it exactly.")
 
     public static let fluxClamp = Constant<Double>(
         "FLUX_CLAMP", 60000.0,
@@ -484,11 +496,65 @@ public enum StarConstants {
         source: design,
         note: "Coarsest cascade level; a 65 kpc cell, wider than a galaxy.")
 
-    public static let cascadeShellR = Constant<UInt32>(
-        "CASCADE_SHELL_R", 3,
+    public static let cascadeSplitDegrees = Constant<Double>(
+        "CASCADE_SPLIT_DEG", 10.0,
         status: .stylized,
         source: design,
-        note: "Shell depth per level in cells. Each level renders a nine cell clipmap region centered on the camera cell; the handoff between levels is a camera distance cross fade, so no alignment between regions is required.")
+        note: "A cascade cell splits into its eight children when its apparent size crosses this, cross faded over LOD_FADE_FRAC of the band above it with weights that telescope to one along any ancestor chain. Sets the far field's angular resolution; the census scales with its inverse cube, which is why it is not smaller.")
+
+    public static let cascadeRefineSurface = Constant<Double>(
+        "CASCADE_REFINE_SB", 500.0,
+        status: .stylized,
+        source: design,
+        note: "Cells below this surface brightness, power over size squared in solar luminosities per square parsec, do not split: a void has no structure worth resolving, and gating refinement is what keeps the census to tens of thousands. Surface brightness rather than density, so a galaxy diluted inside a 65 kpc cell still refines down to its disk. Ramped over a factor of two so the gate cross fades like the angular split.")
+
+    public static let spiralSplitDegrees = Constant<Double>(
+        "SPIRAL_SPLIT_DEG", 1.5,
+        status: .stylized,
+        source: design,
+        note: "The spiral's split threshold. An island galaxy is one bright compact object on black, so the surface brightness gate already prunes almost everything and the survivors can afford fine angular resolution; the space filling fields stay at CASCADE_SPLIT_DEG because fog needs none.")
+
+    public static let cascadeSplatCap = Constant<UInt32>(
+        "CASCADE_SPLAT_CAP", 131072,
+        status: .contract,
+        source: design,
+        note: "Hard bound on emitted splats, sizing the buffers; above the worst measured census so no camera position can overrun it.")
+
+    public static let cascadeSplatSigma = Constant<Double>(
+        "CASCADE_SPLAT_SIGMA", 0.9,
+        status: .stylized,
+        source: design,
+        note: "A cascade cell's Gaussian footprint sigma as a fraction of its apparent angular radius, floored at the point spread sigma. A near cell renders as a soft glow the size it actually subtends instead of a false star, and adjacent splats overlap enough that the lattice never reads as a dot grid; the Gaussian stays normalized, so the lod and flux accounting is unchanged.")
+
+    public static let splatSizeCapPx = Constant<Double>(
+        "SPLAT_SIZE_CAP_PX", 500.0,
+        status: .stylized,
+        source: design,
+        note: "Point primitive size ceiling in pixels, just under Metal's limit. A cell wider than this on screen is clamped; the truncation correction keeps its integrated flux exact.")
+
+    public static let cascadeNearGain = Constant<Double>(
+        "CASCADE_NEAR_GAIN", 0.002,
+        status: .stylized,
+        source: design,
+        note: "Cascade exposure while resolved stars are on. The population's honest aggregate obeys Olbers: at 78 solar luminosities per cubic parsec over the cascade's reach, the sky integral outshines every individual star at any exposure constant, so the near field deliberately underexposes the far aggregate the way a camera exposed for stars cannot see airglow. The one deliberate radiometric departure, crossfaded away at the star cutoff.")
+
+    public static let cascadeFarGain = Constant<Double>(
+        "CASCADE_FAR_GAIN", 0.017,
+        status: .stylized,
+        source: design,
+        note: "Cascade exposure once stars are faded out, for the web and uniform fields, chosen so the mean far field tone maps to structured glow rather than white; those fields fill all of space and their honest far view is an Olbers wall. Level swap conservation is unaffected because the gain is uniform across levels at any instant.")
+
+    public static let spiralNearGain = Constant<Double>(
+        "SPIRAL_NEAR_GAIN", 0.03,
+        status: .stylized,
+        source: design,
+        note: "Near cascade exposure inside the spiral: high enough that the disk reads as a milky band from within.")
+
+    public static let spiralFarGain = Constant<Double>(
+        "SPIRAL_FAR_GAIN", 1.0,
+        status: .stylized,
+        source: design,
+        note: "Far cascade exposure for the spiral: the honest aggregate. An island galaxy at tens of kiloparsecs has the surface brightness of a long exposure photograph only when exposed for it, and there is no Olbers integral to fight because the field decays.")
 
     public static let cascadeChromaR = Constant<Double>(
         "CASCADE_CHROMA_R", 0.7283479824903675,
@@ -507,6 +573,18 @@ public enum StarConstants {
         status: .derived,
         source: kim,
         note: "Luminosity weighted population mean chromaticity, blue.")
+
+    public static let cascadeSampleLevel = Constant<UInt32>(
+        "CASCADE_SAMPLE_LEVEL", 5,
+        status: .stylized,
+        source: design,
+        note: "First cascade level whose cells average g over a stratified grid instead of sampling the center. A 32 kpc cell sampled at its center misses a 300 pc disk entirely; below this level the fields are smooth at cell scale and the center suffices.")
+
+    public static let cascadeSamplesPerAxis = Constant<UInt32>(
+        "CASCADE_SAMPLES_PER_AXIS", 4,
+        status: .stylized,
+        source: design,
+        note: "Stratified samples per axis for coarse cell means, 64 per cell. Coarse levels rebuild only when the camera crosses one of their own cells, so the cost stays off the frame loop.")
 
     public static let lodFadeFrac = Constant<Double>(
         "LOD_FADE_FRAC", 0.15,
@@ -529,10 +607,10 @@ public enum StarConstants {
         note: "Absolute arena budget cap in bytes.")
 
     public static let arenaHeadroom = Constant<Double>(
-        "ARENA_HEADROOM", 2.0,
+        "ARENA_HEADROOM", 2.5,
         status: .stylized,
         source: design,
-        note: "Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance. A sector that does not fit is dropped and retried after the next eviction.")
+        note: "Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance; the spawn sits on a filament where the field runs at twice the mean. A sector that does not fit is dropped and retried after the next eviction. The max preset at 2.5 still clears the 96 MB cap.")
 
     // MARK: The gargantua seam
 
@@ -552,14 +630,18 @@ public enum StarConstants {
         mlCoefficient1, mlCoefficient3, mlCoefficient4,
         mrLowCoefficient, mrLowExponent, mrHighExponent, mrKnot, mrHighCoefficient,
         tSun, tClampLow, tClampHigh, chromaTemperatureMax, chromaTemperatureMin,
-        kExposure, dMinPc, psfSigmaPx, psfSupportSigmas, fluxClamp,
+        kExposure, dMinPc, psfSigmaPx, psfSupportSigmas, psfTruncation, pointGuardNdc, fluxClamp,
+        cascadeSplatSigma, splatSizeCapPx,
         webWavelengthPc, webOctaves, webLacunarity, webGain, webFloor, webMeanNorm,
         diskScaleLength, diskScaleHeight, armCount, armPitchDegrees, armContrast, armSharpness,
         bulgeSigmaPc, bulgeWeight, spiralMeanNorm, spiralNormBoxRadiusPc, spiralNormBoxHeightPc,
         lambdaMax,
         zoomDetent, zoomDampMs, zoomClampMin, zoomClampMax, speedPerScale, boostFactor,
         pickConeDegrees, fovYDegrees,
-        starsCutoffPc, starsCutoffHysteresis, cascadeKMax, cascadeShellR,
+        starsCutoffPc, starsCutoffHysteresis, cascadeKMax,
+        cascadeSplitDegrees, spiralSplitDegrees, cascadeRefineSurface, cascadeSplatCap,
+        cascadeNearGain, cascadeFarGain, spiralNearGain, spiralFarGain,
+        cascadeSampleLevel, cascadeSamplesPerAxis,
         cascadeChromaR, cascadeChromaG, cascadeChromaB, lodFadeFrac,
         memoryBudgetFraction, memoryBudgetCapBytes, arenaHeadroom,
         parallaxPcPerUnit,

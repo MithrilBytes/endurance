@@ -1,0 +1,9 @@
+{
+  "name": "lod_step",
+  "claim": "frame luminance across cascade level swaps during zoom",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 0.03,
+  "method": "March the camera through the uniform field from 1 to 60 kpc in 240 log steps with stars faded out, rebuild the cascade and render each frame, and report the worst consecutive frame relative luminance step. In an infinite uniform medium the sky's total light is constant, so any step is lod machinery showing.",
+  "parameters": { "steps": 240, "size": 256, "fromPc": 1000, "toPc": 60000 }
+}

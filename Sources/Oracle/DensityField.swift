@@ -131,4 +131,67 @@ public struct DensityField: Sendable {
     static func spiralG(_ p: SIMD3<Double>) -> Double {
         spiralRaw(p) / StarConstants.spiralMeanNorm.value
     }
+
+    /// Mean of the raw spiral density over a z interval at fixed x, y,
+    /// analytic: the disk's exponential and the bulge's Gaussian both
+    /// integrate in closed form, so a 300 pc disk cannot slip between the
+    /// sample planes of a 32 kpc cell.
+    public static func spiralZMeanRaw(x: Double, y: Double, z0: Double, z1: Double) -> Double {
+        let scaleLength = StarConstants.diskScaleLength.value
+        let scaleHeight = StarConstants.diskScaleHeight.value
+        let radius = (x * x + y * y).squareRoot()
+        let pitch = StarConstants.armPitchDegrees.value * .pi / 180
+        let theta = atan2(y, x)
+        let phase = Double(StarConstants.armCount.value) * (theta - log(max(radius, 1.0) / scaleLength) / tan(pitch))
+        let profile = pow(0.5 + 0.5 * cos(phase), StarConstants.armSharpness.value)
+        let contrast = StarConstants.armContrast.value
+        let arms = (1 + (contrast - 1) * profile) / (1 + (contrast - 1) * 0.375)
+        let surface = exp(-radius / scaleLength) * arms
+        // Integral of exp(-|z| / H) over [z0, z1].
+        func verticalIntegral(_ a: Double, _ b: Double) -> Double {
+            func antiderivative(_ z: Double) -> Double {
+                z >= 0 ? scaleHeight * (1 - exp(-z / scaleHeight)) : -scaleHeight * (1 - exp(z / scaleHeight))
+            }
+            return antiderivative(b) - antiderivative(a)
+        }
+        let height = z1 - z0
+        let diskMean = surface * verticalIntegral(z0, z1) / height
+        let sigma = StarConstants.bulgeSigmaPc.value
+        let planar = exp(-radius * radius / (2 * sigma * sigma))
+        let root2Sigma = sigma * 2.0.squareRoot()
+        let gaussianIntegral = sigma * (Double.pi / 2).squareRoot() * (erf(z1 / root2Sigma) - erf(z0 / root2Sigma))
+        let bulgeMean = StarConstants.bulgeWeight.value * planar * gaussianIntegral / height
+        return diskMean + bulgeMean
+    }
+
+    /// Mean of g over an axis aligned cell. The web is stratified in three
+    /// dimensions; the spiral is stratified in the plane with the vertical
+    /// handled analytically; uniform is one everywhere.
+    public func cellMean(origin: SIMD3<Double>, size: Double, samplesPerAxis n: Int) -> Double {
+        switch mode {
+        case .uniform:
+            return 1
+        case .web:
+            var sum = 0.0
+            for iz in 0..<n {
+                for iy in 0..<n {
+                    for ix in 0..<n {
+                        let fraction = (SIMD3(Double(ix), Double(iy), Double(iz)) + SIMD3(repeating: 0.5)) / Double(n)
+                        sum += webG(origin + fraction * size)
+                    }
+                }
+            }
+            return sum / Double(n * n * n)
+        case .spiral:
+            var sum = 0.0
+            for iy in 0..<n {
+                for ix in 0..<n {
+                    let fx = origin.x + (Double(ix) + 0.5) / Double(n) * size
+                    let fy = origin.y + (Double(iy) + 0.5) / Double(n) * size
+                    sum += DensityField.spiralZMeanRaw(x: fx, y: fy, z0: origin.z, z1: origin.z + size)
+                }
+            }
+            return sum / Double(n * n) / StarConstants.spiralMeanNorm.value
+        }
+    }
 }

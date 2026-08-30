@@ -1,0 +1,12 @@
+{
+  "name": "parity",
+  "claim": "GPU cubemap face vs oracle bake, 64x64x6 directions",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 0.005,
+  "method": "Bake the small preset sky at the dense point 0, 800, 0 with seed andromeda on the GPU into float32 faces and in the CPU oracle rasterizer, and compare 16 pixel block sums across all six 64 square faces, reporting the largest relative block difference with the denominator floored at a thousandth of the face peak. Blocks where a rasterization knife edge could carry the difference are excluded and must stay under five percent. Blocks rather than pixels because point sprite hardware interpolates point_coord at limited subpixel precision, measured at about a seventieth of a pixel on M1 Pro, which jitters single fragments of narrow Gaussians by percents; the jitter cancels in the sum and the bar then measures radiometry.",
+  "parameters": {
+    "face": 64,
+    "block": 16
+  }
+}

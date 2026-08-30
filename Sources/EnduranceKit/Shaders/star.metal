@@ -1,0 +1,130 @@
+#include "Common.h"
+
+// Pass 3: every live star and cascade splat as a point primitive with a
+// normalized Gaussian point spread, additive blending, depth ignored, into a
+// linear HDR target. Brightness lives in radiance, never in size, which is
+// what keeps a receding star from twinkling; the flux golden enforces it.
+
+struct PointOut {
+    float4 position [[position]];
+    float3 radiance;
+    float sigmaPx;
+    float sizePx;
+    float pointSize [[point_size]];
+};
+
+// Cull a point whose center leaves POINT_GUARD_NDC times the clip volume,
+// inside any hardware guard band, so wide splats at the frame edge behave
+// identically on every device and in the oracle rasterizer.
+static float4 guardBanded(float4 position) {
+    if (position.w <= 0.0f
+        || abs(position.x) > POINT_GUARD_NDC * position.w
+        || abs(position.y) > POINT_GUARD_NDC * position.w) {
+        return float4(0.0f, 0.0f, 2.0f, 1.0f);
+    }
+    return position;
+}
+
+vertex PointOut starVertex(uint vid [[vertex_id]],
+                           device const StarVertexIn* stars [[buffer(0)]],
+                           constant FrameUniforms& u [[buffer(1)]],
+                           constant float4& sectorOrigin [[buffer(2)]]) {
+    StarVertexIn s = stars[vid];
+    float3 world = float3(s.position) + sectorOrigin.xyz;
+    float d = max(length(world), D_MIN_PC);
+    float flux = K_EXPOSURE * exp2(float(s.log2Luminosity)) / (d * d);
+    flux = min(flux, FLUX_CLAMP) * u.psf.w;
+    PointOut out;
+    out.position = guardBanded(u.viewProjection * float4(world, 1.0f));
+    out.radiance = float3(s.chroma) * flux;
+    out.sigmaPx = u.psf.z;
+    out.sizePx = u.psf.x;
+    out.pointSize = u.psf.x;
+    return out;
+}
+
+// Smooth ramp shared by the exclusion fade.
+static float lodRamp(float x, float from, float to) {
+    float t = clamp((x - from) / (to - from), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+vertex PointOut cascadeVertex(uint vid [[vertex_id]],
+                              device const CascadeSplatIn* splats [[buffer(0)]],
+                              constant FrameUniforms& u [[buffer(1)]]) {
+    CascadeSplatIn s = splats[vid];
+    float3 world = float3(s.position) + u.cascadeDelta.xyz;
+    float distance_ = length(world);
+    // The splat's lod cross fade arrives from the builder; the shader
+    // applies only the resolved star exclusion, which retires the cascade
+    // where resolved stars carry the light. That swap is honest to about a
+    // thousandth of a percent because the mean luminosity is dominated by
+    // the same bright tail the sectors resolve.
+    float starFade = u.psf.w;
+    float exclusionR = u.cascadeDelta.w;
+    float exclusion = 1.0f;
+    if (exclusionR > 0.0f && starFade > 0.0f) {
+        float uncovered = lodRamp(distance_, exclusionR * (1.0f - LOD_FADE_FRAC), exclusionR);
+        exclusion = mix(1.0f, uncovered, starFade);
+    }
+    float weight = s.weight * exclusion;
+    // Inside a cell its light is ambient, not a point; clamping the distance
+    // to half the cell keeps the splat finite while the fade retires it.
+    float d = max(distance_, s.size * 0.5f);
+    // The exposure gain: underexposed while stars are on, the field mode's
+    // far exposure once they fade. See CASCADE_NEAR_GAIN in StarConstants.
+    float gain = mix(u.screen.z, u.screen.y, starFade);
+    float flux = min(K_EXPOSURE * gain * s.power / (d * d) * weight, FLUX_CLAMP);
+    // The footprint matches the cell's apparent size: a near cell is a soft
+    // glow, not a false star. The Gaussian stays normalized, so this moves
+    // light around the frame without changing its total.
+    float apparentRadius = (s.size * 0.5f) / d;
+    float sigmaPx = max(float(PSF_SIGMA_PX), CASCADE_SPLAT_SIGMA * apparentRadius * u.screen.x);
+    float sizePx = min(PSF_SUPPORT_SIGMAS * sigmaPx, SPLAT_SIZE_CAP_PX);
+    PointOut out;
+    out.position = guardBanded(u.viewProjection * float4(world, 1.0f));
+    out.radiance = float3(CASCADE_CHROMA_R, CASCADE_CHROMA_G, CASCADE_CHROMA_B) * flux;
+    out.sigmaPx = sigmaPx;
+    out.sizePx = sizePx;
+    out.pointSize = sizePx;
+    return out;
+}
+
+// The normalized Gaussian point spread. Because it is normalized, a star's
+// integrated frame luminance is independent of its rendered footprint.
+fragment float4 starFragment(PointOut in [[stage_in]],
+                             float2 pointCoord [[point_coord]]) {
+    float2 offset = (pointCoord - 0.5f) * in.sizePx;
+    float sigma = in.sigmaPx;
+    float norm = 1.0f / (PSF_TRUNCATION * 2.0f * M_PI_F * sigma * sigma);
+    float weight = norm * exp(-dot(offset, offset) / (2.0f * sigma * sigma));
+    return float4(in.radiance * weight, 1.0f);
+}
+
+// Debug view: live sector bounds as instanced wireframe cubes shaded by
+// lambda, the planes inspection.
+struct DebugOut {
+    float4 position [[position]];
+    float3 color;
+};
+
+vertex DebugOut debugVertex(uint vid [[vertex_id]],
+                            uint iid [[instance_id]],
+                            device const float4* sectors [[buffer(0)]],
+                            constant FrameUniforms& u [[buffer(1)]]) {
+    // 12 edges as 24 vertices of the unit cube.
+    const int edges[24] = { 0,1, 1,3, 3,2, 2,0, 4,5, 5,7, 7,6, 6,4, 0,4, 1,5, 2,6, 3,7 };
+    int corner = edges[vid];
+    float3 unit = float3(float(corner & 1), float((corner >> 1) & 1), float((corner >> 2) & 1));
+    float4 sector = sectors[iid];
+    float3 world = sector.xyz + unit * CELL_PC;
+    float heat = clamp(sector.w / 1000.0f, 0.0f, 2.0f) * 0.5f;
+    DebugOut out;
+    out.position = u.viewProjection * float4(world, 1.0f);
+    out.color = float3(heat, 1.0f - abs(heat - 0.5f) * 2.0f, 1.0f - heat) * 0.15f;
+    return out;
+}
+
+fragment float4 debugFragment(DebugOut in [[stage_in]]) {
+    return float4(in.color, 1.0f);
+}

@@ -1,0 +1,9 @@
+{
+  "name": "zoom_soak",
+  "claim": "continuous zoom, 65 kpc to 1 pc and back, three times",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 0,
+  "method": "Run endurance --zoom-soak: three scripted round trips between the zoom clamps in map mode while a mip reduction probes frame luminance. p99 frame interval must stay under one 120 Hz period and the worst inverse square detrended luminance step under three percent, or the process exits 1.",
+  "parameters": { "p99Ms": 8.3, "luminanceStep": 0.03 }
+}

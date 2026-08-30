@@ -9,34 +9,73 @@ public struct CascadeCell: Sendable {
     public let sizePc: Double
     /// Cell center in world parsecs.
     public let center: SIMD3<Double>
-    /// N0 times the mean luminosity times g at the center times the cell
-    /// volume, in solar luminosities. The renderer applies K_EXPOSURE over
+    /// N0 times the mean luminosity times the cell mean of g times the cell
+    /// volume, in solar luminosities. The renderer applies the exposure over
     /// distance squared, the same radiometry as a star.
     public let power: Double
+    /// The lod cross fade at the build camera, in [0, 1]. Weights along any
+    /// ancestor chain telescope to one, so the handoff between levels
+    /// conserves light exactly by construction.
+    public let weight: Double
+
+    public init(level: Int, cell: SIMD3<Int64>, sizePc: Double, center: SIMD3<Double>,
+                power: Double, weight: Double) {
+        self.level = level
+        self.cell = cell
+        self.sizePc = sizePc
+        self.center = center
+        self.power = power
+        self.weight = weight
+    }
 }
 
-/// The far cascade: clipmap rings in three dimensions on the sector lattice,
-/// levels doubling in cell size up to a cell wider than a galaxy. The cell
-/// set is a pure function of (seed, camera cell); the cross fade weight is a
-/// pure function of camera distance, evaluated per frame in the vertex
-/// function and here for the oracle. Cheap enough that the oracle checks the
+/// The far cascade: an octree on the sector lattice, levels doubling in cell
+/// size up to a cell wider than a galaxy. A cell splits into its eight
+/// children when its apparent angular size crosses the split threshold, and
+/// the split is cross faded over a band so the zoom reads as continuous. A
+/// pure function of (seed, camera); cheap enough that the oracle checks the
 /// splats one by one.
 public enum Cascade {
-    /// Cells per region side, from the shell depth: three cells each way
-    /// plus the camera cell plus one on each side, so the fade band at
-    /// Chebyshev distance half times (1 - LOD_FADE_FRAC) to half is covered
-    /// on both sides at any camera offset within its cell.
-    public static let regionCells: Int64 = 2 * Int64(StarConstants.cascadeShellR.value) + 3
+    /// Root region half width in top level cells; the reach of the far field.
+    public static let rootHalfCells: Int64 = 4
 
     public static func cellSize(level: Int) -> Double {
         StarConstants.cellPc.value * Double(1 << level)
     }
 
+    /// A cell's center in world parsecs.
+    public static func center(level: Int, cell: SIMD3<Int64>) -> SIMD3<Double> {
+        let size = cellSize(level: level)
+        let base = SIMD3(Double(cell.x), Double(cell.y), Double(cell.z))
+        return (base + SIMD3(repeating: 0.5)) * size
+    }
+
+    /// The camera's cell index at a level.
+    public static func cameraCell(_ camera: SIMD3<Double>, level: Int) -> SIMD3<Int64> {
+        let size = cellSize(level: level)
+        return SIMD3(Int64((camera.x / size).rounded(.down)),
+                     Int64((camera.y / size).rounded(.down)),
+                     Int64((camera.z / size).rounded(.down)))
+    }
+
+    /// The cell's density field value: the center for fine levels, a cell
+    /// mean for coarse ones, where a center sample would alias away anything
+    /// thinner than the cell, a 300 pc disk inside a 32 kpc cell included.
+    public static func cellG(field: DensityField, level: Int, cell: SIMD3<Int64>) -> Double {
+        let size = cellSize(level: level)
+        let origin = SIMD3(Double(cell.x), Double(cell.y), Double(cell.z)) * size
+        if level < Int(StarConstants.cascadeSampleLevel.value) {
+            return field.g(origin + SIMD3(repeating: 0.5 * size))
+        }
+        return field.cellMean(origin: origin, size: size,
+                              samplesPerAxis: Int(StarConstants.cascadeSamplesPerAxis.value))
+    }
+
     /// The analytic radiance numerator for one cell.
     public static func power(field: DensityField, level: Int, cell: SIMD3<Int64>) -> Double {
         let size = cellSize(level: level)
-        let center = (SIMD3(Double(cell.x), Double(cell.y), Double(cell.z)) + 0.5) * size
-        return StarConstants.n0Density.value * Imf.meanLuminosity * field.g(center) * size * size * size
+        return StarConstants.n0Density.value * Imf.meanLuminosity * cellG(field: field, level: level, cell: cell)
+            * size * size * size
     }
 
     /// Smooth ramp from 0 at `from` to 1 at `to`.
@@ -46,82 +85,85 @@ public enum Cascade {
         return t * t * (3 - 2 * t)
     }
 
-    /// Chebyshev distance from the camera in the given cell size's units.
-    static func chebyshev(_ center: SIMD3<Double>, _ camera: SIMD3<Double>, size: Double) -> Double {
-        let offset = (center - camera) / size
-        return max(abs(offset.x), max(abs(offset.y), abs(offset.z)))
+    /// Apparent angular size of a cell in radians, guarded inside the cell.
+    public static func apparentAngle(center: SIMD3<Double>, size: Double, camera: SIMD3<Double>) -> Double {
+        size / max(simd_length(center - camera), size * 0.5)
     }
 
-    /// The fade out toward a level's region edge, a ramp over the outer
-    /// LOD_FADE_FRAC of the region half width.
-    static func fadeOut(_ chebyshev: Double) -> Double {
-        let half = Double(regionCells) / 2
-        return 1.0 - ramp(chebyshev, from: half * (1 - StarConstants.lodFadeFrac.value), to: half)
+    /// The resolved star exclusion for the near field, shared by the shader
+    /// mirror and the oracle bake.
+    public static func exclusion(distance: Double, radius: Double) -> Double {
+        guard radius > 0 else { return 1 }
+        return ramp(distance, from: radius * (1 - StarConstants.lodFadeFrac.value), to: radius)
     }
 
-    /// The cross fade weight for a cell: a fade out toward this level's
-    /// region edge, times a fade in that is one minus the mean of the eight
-    /// children's fade outs, so each parent takes over exactly the radiance
-    /// its children hand off and the total is conserved wherever g is smooth
-    /// inside a cell. The star exclusion fades the cascade out where
-    /// resolved stars carry the light; that swap is honest to about a
-    /// thousandth of a percent because the mean luminosity is dominated by
-    /// the same bright tail the sectors resolve.
-    public static func weight(level: Int, center: SIMD3<Double>, camera: SIMD3<Double>,
-                              starsExclusionRadiusPc: Double) -> Double {
-        let size = cellSize(level: level)
-        let out = level == Int(StarConstants.cascadeKMax.value)
-            ? 1.0
-            : fadeOut(chebyshev(center, camera, size: size))
-        var inner = 1.0
-        if level > 0 {
-            let quarter = size / 4
-            var handedOff = 0.0
-            for dz in [-quarter, quarter] {
-                for dy in [-quarter, quarter] {
-                    for dx in [-quarter, quarter] {
-                        let child = center + SIMD3(dx, dy, dz)
-                        handedOff += 1.0 - fadeOut(chebyshev(child, camera, size: size / 2))
+    /// The split threshold per field mode: a cell splits when its apparent
+    /// size crosses it, cross faded over the band above it.
+    public static func splitAngle(mode: FieldMode) -> Double {
+        let degrees = mode == .spiral ? StarConstants.spiralSplitDegrees.value
+                                      : StarConstants.cascadeSplitDegrees.value
+        return degrees * .pi / 180
+    }
+
+    /// The emitted set for a camera position. A cell splits when it is both
+    /// big on screen and dense enough to hold structure; both gates are
+    /// smooth ramps, and a child's branch weight is its ancestors' split
+    /// product, so weights telescope to one along any chain and the handoff
+    /// conserves light exactly. `powerFor` supplies cell powers so a caller
+    /// can cache the field work across rebuilds.
+    public static func census(camera: SIMD3<Double>, mode: FieldMode,
+                              powerFor: (Int, SIMD3<Int64>) -> Double) -> [CascadeCell] {
+        var result: [CascadeCell] = []
+        result.reserveCapacity(65536)
+        let cap = Int(StarConstants.cascadeSplatCap.value)
+        let top = Int(StarConstants.cascadeKMax.value)
+        let root = cameraCell(camera, level: top)
+        let refineSurface = StarConstants.cascadeRefineSurface.value
+        let split0 = splitAngle(mode: mode)
+        let split1 = split0 * (1 + StarConstants.lodFadeFrac.value)
+        func visit(level: Int, cell: SIMD3<Int64>, branchWeight: Double) {
+            guard result.count < cap else { return }
+            let size = cellSize(level: level)
+            let cellCenter = center(level: level, cell: cell)
+            let cellPower = powerFor(level, cell)
+            var split = 0.0
+            if level > 0 {
+                let angle = apparentAngle(center: cellCenter, size: size, camera: camera)
+                let surfaceBrightness = cellPower / (size * size)
+                split = ramp(angle, from: split0, to: split1)
+                    * ramp(surfaceBrightness, from: refineSurface * 0.5, to: refineSurface)
+            }
+            if split < 1 {
+                result.append(CascadeCell(level: level, cell: cell, sizePc: size, center: cellCenter,
+                                          power: cellPower, weight: branchWeight * (1 - split)))
+            }
+            if split > 0 {
+                let child = cell &* 2
+                for dz in Int64(0)...1 {
+                    for dy in Int64(0)...1 {
+                        for dx in Int64(0)...1 {
+                            visit(level: level - 1, cell: child &+ SIMD3(dx, dy, dz),
+                                  branchWeight: branchWeight * split)
+                        }
                     }
                 }
             }
-            inner = handedOff / 8
         }
-        var weight = out * inner
-        if starsExclusionRadiusPc > 0, weight > 0 {
-            let distance = simd_length(center - camera)
-            weight *= ramp(distance, from: starsExclusionRadiusPc * (1 - StarConstants.lodFadeFrac.value),
-                           to: starsExclusionRadiusPc)
-        }
-        return weight
-    }
-
-    /// Every cell of every level's region for the given camera position.
-    /// Regions are centered on the camera cell; the set only changes when
-    /// the camera crosses a level cell boundary. Order is deterministic:
-    /// level ascending, then z, y, x.
-    public static func cells(field: DensityField, camera: SIMD3<Double>) -> [CascadeCell] {
-        var result: [CascadeCell] = []
-        result.reserveCapacity(Int(regionCells * regionCells * regionCells) * (Int(StarConstants.cascadeKMax.value) + 1))
-        for level in 0...Int(StarConstants.cascadeKMax.value) {
-            let size = cellSize(level: level)
-            let cameraCell = SIMD3<Int64>(
-                Int64((camera.x / size).rounded(.down)),
-                Int64((camera.y / size).rounded(.down)),
-                Int64((camera.z / size).rounded(.down)))
-            let origin = cameraCell &- SIMD3<Int64>(repeating: (regionCells - 1) / 2)
-            for dz in 0..<regionCells {
-                for dy in 0..<regionCells {
-                    for dx in 0..<regionCells {
-                        let cell = origin &+ SIMD3(dx, dy, dz)
-                        let center = (SIMD3(Double(cell.x), Double(cell.y), Double(cell.z)) + 0.5) * size
-                        result.append(CascadeCell(
-                            level: level, cell: cell, sizePc: size, center: center,
-                            power: power(field: field, level: level, cell: cell)))
-                    }
+        for dz in -rootHalfCells...rootHalfCells {
+            for dy in -rootHalfCells...rootHalfCells {
+                for dx in -rootHalfCells...rootHalfCells {
+                    visit(level: top, cell: root &+ SIMD3(dx, dy, dz), branchWeight: 1)
                 }
             }
         }
         return result
+    }
+
+    /// The full emitted set with powers computed directly, the oracle's slow
+    /// exact path.
+    public static func cells(field: DensityField, camera: SIMD3<Double>) -> [CascadeCell] {
+        census(camera: camera, mode: field.mode) { level, cell in
+            power(field: field, level: level, cell: cell)
+        }
     }
 }

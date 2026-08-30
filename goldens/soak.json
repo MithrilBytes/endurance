@@ -1,0 +1,9 @@
+{
+  "name": "soak",
+  "claim": "600 s max speed flight holds frame rate and the arena",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 0,
+  "method": "Run endurance --soak 600: the window flies forward at boost speed while recording. p99 frame interval must stay under one 120 Hz period and arena occupancy must match the live star count within the drift bound, or the process exits 1.",
+  "parameters": { "p99Ms": 8.3, "arenaDrift": 0.05 }
+}

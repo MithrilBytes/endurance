@@ -137,13 +137,29 @@
 // Status: stylized. Source: endurance design choice, see note.
 #define PSF_SIGMA_PX (1.1f)
 
-// Point primitive side in sigmas. The Gaussian is renormalized for the truncation (erf of 3 over root 2, squared, is 0.99461) so integrated frame luminance stays within the flux golden's bar at any subpixel offset.
+// Point primitive side in sigmas. The Gaussian is renormalized for the truncation so integrated frame luminance stays within the flux golden's bar at any subpixel offset.
 // Status: stylized. Source: endurance design choice, see note.
 #define PSF_SUPPORT_SIGMAS (6.0f)
+
+// Integral of the unit Gaussian over the six sigma point square: erf of 3 over root 2, squared. Dividing by it makes the truncated point spread integrate to one.
+// Status: derived. Source: endurance design choice, see note.
+#define PSF_TRUNCATION (0.9946076967722628f)
+
+// Point primitives whose center leaves this multiple of the clip volume are culled in the vertex function. Hardware guard bands cull wide points at a device specific boundary, measured at 1.5 on M1 Pro; culling ourselves inside it makes the render deterministic across devices and lets the oracle rasterizer mirror it exactly.
+// Status: contract. Source: endurance design choice, see note.
+#define POINT_GUARD_NDC (1.4f)
 
 // Per star radiance ceiling just under the half float maximum of 65504, so a close flyby saturates cleanly instead of writing infinity into the accumulation target.
 // Status: stylized. Source: endurance design choice, see note.
 #define FLUX_CLAMP (60000.0f)
+
+// A cascade cell's Gaussian footprint sigma as a fraction of its apparent angular radius, floored at the point spread sigma. A near cell renders as a soft glow the size it actually subtends instead of a false star, and adjacent splats overlap enough that the lattice never reads as a dot grid; the Gaussian stays normalized, so the lod and flux accounting is unchanged.
+// Status: stylized. Source: endurance design choice, see note.
+#define CASCADE_SPLAT_SIGMA (0.9f)
+
+// Point primitive size ceiling in pixels, just under Metal's limit. A cell wider than this on screen is clamped; the truncation correction keeps its integrated flux exact.
+// Status: stylized. Source: endurance design choice, see note.
+#define SPLAT_SIZE_CAP_PX (500.0f)
 
 // Base wavelength of the ridged noise. This is noise, not gravity; the exponents were tuned by eye against SVS 14950 and the Millennium Run morphology, which is the honest way to say the filaments are painted.
 // Status: stylized. Source: Springel, V. et al., 2005. Simulations of the formation, evolution and clustering of galaxies and quasars. Nature 435, 629. NASA SVS 14950, 2026. Flying Through Galaxies. Goddard Space Flight Center Conceptual Image Lab.
@@ -258,9 +274,45 @@
 // Status: stylized. Source: endurance design choice, see note.
 #define CASCADE_K_MAX (11u)
 
-// Shell depth per level in cells. Each level renders a nine cell clipmap region centered on the camera cell; the handoff between levels is a camera distance cross fade, so no alignment between regions is required.
+// A cascade cell splits into its eight children when its apparent size crosses this, cross faded over LOD_FADE_FRAC of the band above it with weights that telescope to one along any ancestor chain. Sets the far field's angular resolution; the census scales with its inverse cube, which is why it is not smaller.
 // Status: stylized. Source: endurance design choice, see note.
-#define CASCADE_SHELL_R (3u)
+#define CASCADE_SPLIT_DEG (10.0f)
+
+// The spiral's split threshold. An island galaxy is one bright compact object on black, so the surface brightness gate already prunes almost everything and the survivors can afford fine angular resolution; the space filling fields stay at CASCADE_SPLIT_DEG because fog needs none.
+// Status: stylized. Source: endurance design choice, see note.
+#define SPIRAL_SPLIT_DEG (1.5f)
+
+// Cells below this surface brightness, power over size squared in solar luminosities per square parsec, do not split: a void has no structure worth resolving, and gating refinement is what keeps the census to tens of thousands. Surface brightness rather than density, so a galaxy diluted inside a 65 kpc cell still refines down to its disk. Ramped over a factor of two so the gate cross fades like the angular split.
+// Status: stylized. Source: endurance design choice, see note.
+#define CASCADE_REFINE_SB (500.0f)
+
+// Hard bound on emitted splats, sizing the buffers; above the worst measured census so no camera position can overrun it.
+// Status: contract. Source: endurance design choice, see note.
+#define CASCADE_SPLAT_CAP (131072u)
+
+// Cascade exposure while resolved stars are on. The population's honest aggregate obeys Olbers: at 78 solar luminosities per cubic parsec over the cascade's reach, the sky integral outshines every individual star at any exposure constant, so the near field deliberately underexposes the far aggregate the way a camera exposed for stars cannot see airglow. The one deliberate radiometric departure, crossfaded away at the star cutoff.
+// Status: stylized. Source: endurance design choice, see note.
+#define CASCADE_NEAR_GAIN (0.002f)
+
+// Cascade exposure once stars are faded out, for the web and uniform fields, chosen so the mean far field tone maps to structured glow rather than white; those fields fill all of space and their honest far view is an Olbers wall. Level swap conservation is unaffected because the gain is uniform across levels at any instant.
+// Status: stylized. Source: endurance design choice, see note.
+#define CASCADE_FAR_GAIN (0.017f)
+
+// Near cascade exposure inside the spiral: high enough that the disk reads as a milky band from within.
+// Status: stylized. Source: endurance design choice, see note.
+#define SPIRAL_NEAR_GAIN (0.03f)
+
+// Far cascade exposure for the spiral: the honest aggregate. An island galaxy at tens of kiloparsecs has the surface brightness of a long exposure photograph only when exposed for it, and there is no Olbers integral to fight because the field decays.
+// Status: stylized. Source: endurance design choice, see note.
+#define SPIRAL_FAR_GAIN (1.0f)
+
+// First cascade level whose cells average g over a stratified grid instead of sampling the center. A 32 kpc cell sampled at its center misses a 300 pc disk entirely; below this level the fields are smooth at cell scale and the center suffices.
+// Status: stylized. Source: endurance design choice, see note.
+#define CASCADE_SAMPLE_LEVEL (5u)
+
+// Stratified samples per axis for coarse cell means, 64 per cell. Coarse levels rebuild only when the camera crosses one of their own cells, so the cost stays off the frame loop.
+// Status: stylized. Source: endurance design choice, see note.
+#define CASCADE_SAMPLES_PER_AXIS (4u)
 
 // Luminosity weighted population mean chromaticity, red, measured at GEN_VERSION freeze by quadrature over the mass function. Close to the 25000 K locus because the mean is dominated by the hot bright end. One color for the whole far sky; a population tinted cascade is roadmap.
 // Status: derived. Source: Kim, B. et al., 2002. Design of advanced color temperature control system for HDTV applications. J. Korean Phys. Soc. 41, 865.
@@ -286,9 +338,9 @@
 // Status: contract. Source: endurance design choice, see note.
 #define MEMORY_BUDGET_CAP (96000000.0f)
 
-// Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance. A sector that does not fit is dropped and retried after the next eviction.
+// Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance; the spawn sits on a filament where the field runs at twice the mean. A sector that does not fit is dropped and retried after the next eviction. The max preset at 2.5 still clears the 96 MB cap.
 // Status: stylized. Source: endurance design choice, see note.
-#define ARENA_HEADROOM (2.0f)
+#define ARENA_HEADROOM (2.5f)
 
 // Exchange rate from gargantua's geometrized units to starfield displacement. Zero treats the background as at infinity; a nonzero rate buys parallax during dolly at the cost of rebakes.
 // Status: stylized. Source: endurance design choice, see note.
