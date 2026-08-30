@@ -1,0 +1,9 @@
+{
+  "name": "substreams",
+  "claim": "star 0 of sector (0,0,0) unchanged when lambda is perturbed",
+  "kind": "bitwise",
+  "expected": 0,
+  "tolerance": 0,
+  "method": "Generate the uniform origin sector at mass floor 0.55 with the derived lambda and again with lambda forced to a quarter of it, and compare the first star's packed vertex bytes. Expected is the count of differing bytes: substreams mean the count draw cannot skew any star's draws.",
+  "parameters": { "massFloor": 0.55, "lambdaFactor": 0.25 }
+}

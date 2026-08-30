@@ -1,0 +1,9 @@
+{
+  "name": "imf",
+  "claim": "KS distance, 1e6 sampled masses vs analytic CDF",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 0.005,
+  "method": "Draw 1e6 masses through the inverse transform from a fixed calibration substream with no floor, sort them, and report the Kolmogorov and Smirnov distance against the analytic two segment CDF.",
+  "parameters": { "samples": 1000000 }
+}

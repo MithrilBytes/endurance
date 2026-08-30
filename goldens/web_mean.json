@@ -1,0 +1,9 @@
+{
+  "name": "web_mean",
+  "claim": "Monte Carlo mean of the raw web density, 1e6 samples, vs recorded constant",
+  "kind": "relative",
+  "expected": 0.1102813474627931,
+  "tolerance": 0.02,
+  "method": "Recompute the calibration Monte Carlo with 1e6 samples of the fixed calibration stream over the 70400 pc half width box and compare against WEB_MEAN_NORM, which was recorded from 4e6 samples at freeze. Guards drift in the noise, the ridge shaping and the floor.",
+  "parameters": { "samples": 1000000 }
+}

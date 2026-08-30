@@ -1,0 +1,13 @@
+{
+  "name": "locus",
+  "claim": "chromaticity vs CIE Planckian locus, 2000 to 25000 K",
+  "kind": "absolute",
+  "expected": 0,
+  "tolerance": 0.002,
+  "method": "Compare the Kim approximation against the locus computed by integrating Planck's law (CIE second radiation constant 1.4388e-2 m K) against the CIE 1931 two degree colour matching function table at 5 nm steps, over a log spaced temperature grid, and report the largest chromaticity deviation in x or y.",
+  "parameters": {
+    "tMin": 2000,
+    "tMax": 25000,
+    "steps": 64
+  }
+}

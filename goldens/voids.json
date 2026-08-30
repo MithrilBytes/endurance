@@ -1,0 +1,9 @@
+{
+  "name": "voids",
+  "claim": "empty sector fraction, web, seed andromeda, 32 cube region",
+  "kind": "absolute",
+  "expected": 0.06329345703125,
+  "tolerance": 0.02,
+  "method": "Generate the 32 cube of sectors centered on the origin with the web field at mass floor 0.55 and report the fraction with no stars. The region spans one noise wavelength, so this is the recorded fraction for this seed's neighbourhood, not the space average.",
+  "parameters": { "cubeSide": 32, "massFloor": 0.55 }
+}

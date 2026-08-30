@@ -1,0 +1,10 @@
+{
+  "name": "determinism",
+  "claim": "SHA-256 of star buffers, seed andromeda, three sector cubes, gen version 1",
+  "kind": "digest",
+  "expected": 0,
+  "tolerance": 0,
+  "expectedDigest": "5db2b77625ea7c7d1ec42461e15d47ce2fcccd245c75b55e540d466d169549d1",
+  "method": "Pack the vertices of three cubes of sectors two deep in lexicographic order and hash them: the uniform field at the origin, the web field at the origin (a void for this seed, so deterministic emptiness is part of the contract), and the web field around sector (0, 25, 0) on a filament. Mass floor 0.55. Pinned to arm64 macOS per GEN_VERSION because libm transcendentals differ across architectures.",
+  "parameters": { "halfSide": 2, "massFloor": 0.55 }
+}

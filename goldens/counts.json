@@ -1,0 +1,9 @@
+{
+  "name": "counts",
+  "claim": "mean stars per sector, uniform field, 4096 sectors",
+  "kind": "relative",
+  "expected": 830.4596288830347,
+  "tolerance": 0.03,
+  "method": "Generate a 16 cube of sectors with the uniform field at mass floor 0.55 and compare the mean count against the analytic lambda: density times cell volume times the mass function tail.",
+  "parameters": { "cubeSide": 16, "massFloor": 0.55 }
+}
