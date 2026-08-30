@@ -126,8 +126,11 @@ vertex PointOut cascadeVertex(uint vid [[vertex_id]],
     // glow, not a false star. The Gaussian stays normalized, so this moves
     // light around the frame without changing its total.
     float apparentRadius = (s.size * 0.5f) / d;
+    // Sigma is capped so the support always spans six sigmas: a Gaussian
+    // sliced off at one sigma reads as a hard edged square.
     float sigmaPx = max(float(PSF_SIGMA_PX), CASCADE_SPLAT_SIGMA * apparentRadius * u.screen.x);
-    float sizePx = min(PSF_SUPPORT_SIGMAS * sigmaPx, SPLAT_SIZE_CAP_PX);
+    sigmaPx = min(sigmaPx, SPLAT_SIZE_CAP_PX / PSF_SUPPORT_SIGMAS);
+    float sizePx = PSF_SUPPORT_SIGMAS * sigmaPx;
     // A splat too dim for the tone map to show still burns fill rate over
     // its whole footprint; cull it here.
     float peak = flux / (PSF_TRUNCATION * 2.0f * M_PI_F * sigmaPx * sigmaPx);

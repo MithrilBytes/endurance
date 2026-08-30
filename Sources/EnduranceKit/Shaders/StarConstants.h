@@ -153,15 +153,15 @@
 // Status: stylized. Source: endurance design choice, see note.
 #define FLUX_CLAMP (60000.0f)
 
-// A cascade cell's Gaussian footprint sigma as a fraction of its apparent angular radius, floored at the point spread sigma. A near cell renders as a soft glow the size it actually subtends instead of a false star, and adjacent splats overlap enough that the lattice never reads as a dot grid; the Gaussian stays normalized, so the lod and flux accounting is unchanged.
+// A cascade cell's Gaussian footprint sigma as a fraction of its apparent angular radius, floored at the point spread sigma. A near cell renders as a soft glow the size it actually subtends instead of a false star. At 1.1, sigma is 0.55 of the cell spacing, which is where a lattice of Gaussians tiles flat: any less underfills along shared faces, and those seams stack coherently down lattice aligned sight lines into dark bands. The Gaussian stays normalized, so the lod and flux accounting is unchanged.
 // Status: stylized. Source: endurance design choice, see note.
-#define CASCADE_SPLAT_SIGMA (0.9f)
+#define CASCADE_SPLAT_SIGMA (1.1f)
 
 // A cascade splat whose peak pixel radiance falls below this is culled in the vertex function: far under the tone map's darkest representable step, but its footprint would still burn fill rate. The near field's underexposed cascade is almost entirely culled by this, which is what keeps the frame budget.
 // Status: stylized. Source: endurance design choice, see note.
 #define SPLAT_CULL_LUMA (2e-07f)
 
-// Point primitive size ceiling in pixels, just under Metal's limit. A cell wider than this on screen is clamped; the truncation correction keeps its integrated flux exact.
+// Point primitive size ceiling in pixels, just under Metal's limit. The sigma is capped at a sixth of this first, so a huge near cell renders as a smaller soft blob instead of a Gaussian sliced off at one sigma, which reads as a hard edged square; the support always spans six sigmas and the truncation correction stays exact.
 // Status: stylized. Source: endurance design choice, see note.
 #define SPLAT_SIZE_CAP_PX (500.0f)
 
@@ -294,9 +294,9 @@
 // Status: stylized. Source: endurance design choice, see note.
 #define CASCADE_ROOT_HALF (4u)
 
-// Hard bound on emitted splats, sizing the buffers; above the worst measured census so no camera position can overrun it.
+// Hard bound on emitted splats, sizing the buffers; forty percent above the worst measured census so no camera position can overrun it.
 // Status: contract. Source: endurance design choice, see note.
-#define CASCADE_SPLAT_CAP (131072u)
+#define CASCADE_SPLAT_CAP (163840u)
 
 // Cascade exposure while resolved stars are on. The population's honest aggregate obeys Olbers: at 78 solar luminosities per cubic parsec over the cascade's reach, the sky integral outshines every individual star at any exposure constant, so the near field deliberately underexposes the far aggregate the way a camera exposed for stars cannot see airglow. The one deliberate radiometric departure, crossfaded away at the star cutoff.
 // Status: stylized. Source: endurance design choice, see note.
@@ -314,9 +314,9 @@
 // Status: stylized. Source: endurance design choice, see note.
 #define SPIRAL_FAR_GAIN (1.0f)
 
-// First cascade level whose cells average g over a stratified grid instead of sampling the center. A 32 kpc cell sampled at its center misses a 300 pc disk entirely; below this level the fields are smooth at cell scale and the center suffices.
+// First cascade level whose cells average g at the full stratified sample count; finer cells, smooth at cell scale, use half the samples per axis. Every cell is a mean because a center sample aliases anything smaller than the cell into lattice blocks and split handoffs then disagree about the same volume, which reads as seams along cell planes.
 // Status: stylized. Source: endurance design choice, see note.
-#define CASCADE_SAMPLE_LEVEL (5u)
+#define CASCADE_SAMPLE_LEVEL (3u)
 
 // Stratified samples per axis for coarse cell means, 64 per cell. Coarse levels rebuild only when the camera crosses one of their own cells, so the cost stays off the frame loop.
 // Status: stylized. Source: endurance design choice, see note.
@@ -346,9 +346,9 @@
 // Status: contract. Source: endurance design choice, see note.
 #define MEMORY_BUDGET_CAP (96000000.0f)
 
-// Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance; the spawn sits on a filament where the field runs at twice the mean. A sector that does not fit is dropped and retried after the next eviction. The max preset at 2.5 still clears the 96 MB cap.
+// Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance; the spawn sits on a filament where the field runs at two and a half times the mean, and the default preset must hold it and its Poisson tail without shedding. Capacity clamps to the memory budget, so the max preset keeps the 96 MB contract and instead sheds its farthest sectors under pressure, nearest first retention.
 // Status: stylized. Source: endurance design choice, see note.
-#define ARENA_HEADROOM (2.5f)
+#define ARENA_HEADROOM (4.0f)
 
 // Exchange rate from gargantua's geometrized units to starfield displacement. Zero treats the background as at infinity; a nonzero rate buys parallax during dolly at the cost of rebakes.
 // Status: stylized. Source: endurance design choice, see note.

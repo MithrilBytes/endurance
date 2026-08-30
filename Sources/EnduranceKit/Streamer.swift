@@ -141,6 +141,12 @@ public final class Streamer {
         }
     }
 
+    private func distanceFromCenter(_ coordinate: SIMD3<Int64>) -> Double {
+        simd_length(SIMD3(Double(coordinate.x - cameraSector.x),
+                          Double(coordinate.y - cameraSector.y),
+                          Double(coordinate.z - cameraSector.z)))
+    }
+
     private func land(_ realization: SectorRealization, cost: Double) {
         pending.remove(realization.coordinate)
         // Correct the estimate and settle the difference against the credit.
@@ -154,6 +160,22 @@ public final class Streamer {
         let bytes = realization.vertices.count * 16
         guard let range = arena.allocate(bytes: bytes) else {
             droppedForSpace += 1
+            // Under pressure the farthest resident sector yields to a nearer
+            // arrival: its range frees after the frames in flight, and the
+            // next tick re-requests this sector, so residency converges to
+            // nearest first instead of whoever landed before the arena
+            // filled. The half sector of hysteresis stops a thrash between
+            // two sectors at the same radius.
+            let incoming = simd_length(SIMD3(Double(realization.coordinate.x - center.x),
+                                             Double(realization.coordinate.y - center.y),
+                                             Double(realization.coordinate.z - center.z)))
+            let farthest = live.values.max { left, right in
+                distanceFromCenter(left.coordinate) < distanceFromCenter(right.coordinate)
+            }
+            if let farthest, distanceFromCenter(farthest.coordinate) > incoming + 0.5 {
+                live[farthest.coordinate] = nil
+                deferredFrees.append((after: committedFrame + 3, range: farthest.range))
+            }
             return
         }
         if bytes > 0 {
@@ -218,7 +240,35 @@ public final class Streamer {
                                                        field: field, massFloor: massFloor)
             let bytes = realization.vertices.count * 16
             guard let range = arena.allocate(bytes: bytes) else {
-                droppedForSpace += 1
+                // Offline fills walk nearest first, so on pressure the
+                // farthest resident is farther than everything still to
+                // come; free it immediately (no frames are in flight) and
+                // retry the allocation.
+                var range = VertexArena.Range(offset: 0, bytes: 0)
+                var landed = false
+                while let farthest = live.values.max(by: { distanceFromCenter($0.coordinate) < distanceFromCenter($1.coordinate) }),
+                      distanceFromCenter(farthest.coordinate) > distanceFromCenter(coordinate) + 0.5 {
+                    live[farthest.coordinate] = nil
+                    arena.free(farthest.range)
+                    if let retry = arena.allocate(bytes: bytes) {
+                        range = retry
+                        landed = true
+                        break
+                    }
+                }
+                guard landed else {
+                    droppedForSpace += 1
+                    continue
+                }
+                if bytes > 0 {
+                    realization.vertices.withUnsafeBytes { source in
+                        arena.buffer.contents().advanced(by: range.offset)
+                            .copyMemory(from: source.baseAddress!, byteCount: bytes)
+                    }
+                }
+                live[coordinate] = LiveSector(coordinate: coordinate, range: range,
+                                              count: realization.vertices.count, lambda: realization.lambda,
+                                              landedFrame: frame &- UInt64(Streamer.fadeInFrames))
                 continue
             }
             if bytes > 0 {

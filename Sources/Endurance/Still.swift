@@ -30,7 +30,7 @@ enum Still {
         } else {
             universe.cascadeStream.fill(cameraPosition: spawn)
         }
-        Console.line("\(universe.streamer.liveStarCount) stars live, \(universe.cascadeStream.splatCount) cascade splats")
+        Console.line("\(universe.streamer.liveStarCount) stars live, \(universe.cascadeStream.splatCount) cascade splats, \(universe.streamer.droppedForSpace) sectors dropped for space")
 
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: StarPass.pixelFormat,
                                                                   width: options.width, height: options.height, mipmapped: false)

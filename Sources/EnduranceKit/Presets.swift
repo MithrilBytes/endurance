@@ -80,9 +80,14 @@ public struct Configuration: Sendable {
     }
 
     /// The arena is sized to the expectation with headroom for Poisson and
-    /// density field variance, and budgeted before it is allocated.
+    /// density field variance, clamped so the whole configuration stays
+    /// inside the memory budget cap; under real pressure the streamer sheds
+    /// its farthest sectors instead.
     public var arenaBytes: UInt64 {
-        UInt64(expectedStars * StarConstants.arenaHeadroom.value) * 16
+        let wanted = UInt64(expectedStars * StarConstants.arenaHeadroom.value) * 16
+        let cap = UInt64(StarConstants.memoryBudgetCapBytes.value)
+        let others = UInt64(cascadeSplatCap) * 24 * 3 + UInt64(liveSectorCount) * 16 * 3
+        return min(wanted, cap > others ? cap - others : wanted)
     }
 
     public var cascadeSplatCap: Int {
@@ -93,7 +98,7 @@ public struct Configuration: Sendable {
     public var allocations: [(name: String, bytes: UInt64)] {
         [
             ("star arena", arenaBytes),
-            ("cascade splats", UInt64(cascadeSplatCap) * 24 * 2),
+            ("cascade splats", UInt64(cascadeSplatCap) * 24 * 3),
             ("sector origins", UInt64(liveSectorCount) * 16 * 3),
         ]
     }

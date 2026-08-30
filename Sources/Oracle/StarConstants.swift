@@ -521,16 +521,16 @@ public enum StarConstants {
         note: "Root region half width in top level cells; the reach of the far field, about 295 kpc. Roots fade by distance to the box edge because they have no ancestors to ramp them in.")
 
     public static let cascadeSplatCap = Constant<UInt32>(
-        "CASCADE_SPLAT_CAP", 131072,
+        "CASCADE_SPLAT_CAP", 163840,
         status: .contract,
         source: design,
-        note: "Hard bound on emitted splats, sizing the buffers; above the worst measured census so no camera position can overrun it.")
+        note: "Hard bound on emitted splats, sizing the buffers; forty percent above the worst measured census so no camera position can overrun it.")
 
     public static let cascadeSplatSigma = Constant<Double>(
-        "CASCADE_SPLAT_SIGMA", 0.9,
+        "CASCADE_SPLAT_SIGMA", 1.1,
         status: .stylized,
         source: design,
-        note: "A cascade cell's Gaussian footprint sigma as a fraction of its apparent angular radius, floored at the point spread sigma. A near cell renders as a soft glow the size it actually subtends instead of a false star, and adjacent splats overlap enough that the lattice never reads as a dot grid; the Gaussian stays normalized, so the lod and flux accounting is unchanged.")
+        note: "A cascade cell's Gaussian footprint sigma as a fraction of its apparent angular radius, floored at the point spread sigma. A near cell renders as a soft glow the size it actually subtends instead of a false star. At 1.1, sigma is 0.55 of the cell spacing, which is where a lattice of Gaussians tiles flat: any less underfills along shared faces, and those seams stack coherently down lattice aligned sight lines into dark bands. The Gaussian stays normalized, so the lod and flux accounting is unchanged.")
 
     public static let splatCullLuma = Constant<Double>(
         "SPLAT_CULL_LUMA", 2e-7,
@@ -542,7 +542,7 @@ public enum StarConstants {
         "SPLAT_SIZE_CAP_PX", 500.0,
         status: .stylized,
         source: design,
-        note: "Point primitive size ceiling in pixels, just under Metal's limit. A cell wider than this on screen is clamped; the truncation correction keeps its integrated flux exact.")
+        note: "Point primitive size ceiling in pixels, just under Metal's limit. The sigma is capped at a sixth of this first, so a huge near cell renders as a smaller soft blob instead of a Gaussian sliced off at one sigma, which reads as a hard edged square; the support always spans six sigmas and the truncation correction stays exact.")
 
     public static let cascadeNearGain = Constant<Double>(
         "CASCADE_NEAR_GAIN", 0.002,
@@ -587,10 +587,10 @@ public enum StarConstants {
         note: "Luminosity weighted population mean chromaticity, blue.")
 
     public static let cascadeSampleLevel = Constant<UInt32>(
-        "CASCADE_SAMPLE_LEVEL", 5,
+        "CASCADE_SAMPLE_LEVEL", 3,
         status: .stylized,
         source: design,
-        note: "First cascade level whose cells average g over a stratified grid instead of sampling the center. A 32 kpc cell sampled at its center misses a 300 pc disk entirely; below this level the fields are smooth at cell scale and the center suffices.")
+        note: "First cascade level whose cells average g at the full stratified sample count; finer cells, smooth at cell scale, use half the samples per axis. Every cell is a mean because a center sample aliases anything smaller than the cell into lattice blocks and split handoffs then disagree about the same volume, which reads as seams along cell planes.")
 
     public static let cascadeSamplesPerAxis = Constant<UInt32>(
         "CASCADE_SAMPLES_PER_AXIS", 4,
@@ -619,10 +619,10 @@ public enum StarConstants {
         note: "Absolute arena budget cap in bytes.")
 
     public static let arenaHeadroom = Constant<Double>(
-        "ARENA_HEADROOM", 2.5,
+        "ARENA_HEADROOM", 4.0,
         status: .stylized,
         source: design,
-        note: "Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance; the spawn sits on a filament where the field runs at twice the mean. A sector that does not fit is dropped and retried after the next eviction. The max preset at 2.5 still clears the 96 MB cap.")
+        note: "Arena capacity as a multiple of the expected star count, absorbing Poisson and density field variance; the spawn sits on a filament where the field runs at two and a half times the mean, and the default preset must hold it and its Poisson tail without shedding. Capacity clamps to the memory budget, so the max preset keeps the 96 MB contract and instead sheds its farthest sectors under pressure, nearest first retention.")
 
     // MARK: The gargantua seam
 

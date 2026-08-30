@@ -64,17 +64,21 @@ public enum Cascade {
                      Int64((camera.z / size).rounded(.down)))
     }
 
-    /// The cell's density field value: the center for fine levels, a cell
-    /// mean for coarse ones, where a center sample would alias away anything
-    /// thinner than the cell, a 300 pc disk inside a 32 kpc cell included.
+    /// The cell's density field value: always a cell mean, because a center
+    /// sample aliases anything smaller than the cell into lattice blocks (a
+    /// 300 pc disk inside a 32 kpc cell included) and a split then hands off
+    /// between a parent and children that disagree about the same volume,
+    /// which reads as seams along cell planes. Fine cells, which are smooth
+    /// at cell scale, use fewer samples; the worker's power cache absorbs
+    /// the cold cost.
     public static func cellG(field: DensityField, level: Int, cell: SIMD3<Int64>) -> Double {
         let size = cellSize(level: level)
         let origin = SIMD3(Double(cell.x), Double(cell.y), Double(cell.z)) * size
-        if level < Int(StarConstants.cascadeSampleLevel.value) {
-            return field.g(origin + SIMD3(repeating: 0.5 * size))
-        }
-        return field.cellMean(origin: origin, size: size,
-                              samplesPerAxis: Int(StarConstants.cascadeSamplesPerAxis.value))
+        let full = Int(StarConstants.cascadeSamplesPerAxis.value)
+        let samples = level < Int(StarConstants.cascadeSampleLevel.value)
+            ? max(full / 2, 2)
+            : full
+        return field.cellMean(origin: origin, size: size, samplesPerAxis: samples)
     }
 
     /// The analytic radiance numerator for one cell.

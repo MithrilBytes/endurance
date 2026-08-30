@@ -111,8 +111,9 @@ public enum OracleBake {
                            * splatCell.power / (d * d) * weight,
                            StarConstants.fluxClamp.value)
             let apparentRadius = splatCell.sizePc * 0.5 / d
-            let sigma = max(starSigma, StarConstants.cascadeSplatSigma.value * apparentRadius * pixelsPerRadian)
-            let pointSize = min(StarConstants.psfSupportSigmas.value * sigma, StarConstants.splatSizeCapPx.value)
+            var sigma = max(starSigma, StarConstants.cascadeSplatSigma.value * apparentRadius * pixelsPerRadian)
+            sigma = min(sigma, StarConstants.splatSizeCapPx.value / StarConstants.psfSupportSigmas.value)
+            let pointSize = StarConstants.psfSupportSigmas.value * sigma
             let peak = flux / (StarConstants.psfTruncation.value * 2.0 * .pi * sigma * sigma)
             guard peak >= StarConstants.splatCullLuma.value else { continue }
             splat(world: world, radiance: chroma * flux, sigma: sigma, pointSize: pointSize)

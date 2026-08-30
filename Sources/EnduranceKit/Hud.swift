@@ -14,6 +14,7 @@ public struct HudState: Sendable {
     public var liveSectors: Int
     public var liveStars: Int
     public var queueDepth: Int
+    public var droppedForSpace: Int
     public var arenaUsed: UInt64
     public var arenaCapacity: UInt64
     public var cascadeSplats: Int
@@ -22,7 +23,8 @@ public struct HudState: Sendable {
 
     public init(seedString: String, preset: String, mode: String, camera: String, viewScale: Double,
                 position: SIMD3<Double>, fps: Double, cpuMilliseconds: Double, gpuMilliseconds: Double,
-                liveSectors: Int, liveStars: Int, queueDepth: Int, arenaUsed: UInt64, arenaCapacity: UInt64,
+                liveSectors: Int, liveStars: Int, queueDepth: Int, droppedForSpace: Int,
+                arenaUsed: UInt64, arenaCapacity: UInt64,
                 cascadeSplats: Int, streamingPaused: Bool, paused: Bool) {
         self.seedString = seedString
         self.preset = preset
@@ -36,6 +38,7 @@ public struct HudState: Sendable {
         self.liveSectors = liveSectors
         self.liveStars = liveStars
         self.queueDepth = queueDepth
+        self.droppedForSpace = droppedForSpace
         self.arenaUsed = arenaUsed
         self.arenaCapacity = arenaCapacity
         self.cascadeSplats = cascadeSplats
@@ -52,7 +55,10 @@ public enum Hud {
     public static func lines(_ state: HudState) -> [String] {
         let stars = NumberFormatter.localizedString(from: NSNumber(value: state.liveStars), number: .decimal)
         let status = state.paused ? "paused" : "running"
-        let streaming = state.streamingPaused ? "streaming paused past the cutoff" : "queue \(state.queueDepth)"
+        var streaming = state.streamingPaused ? "streaming paused past the cutoff" : "queue \(state.queueDepth)"
+        if state.droppedForSpace > 0 {
+            streaming += "  dropped \(state.droppedForSpace)"
+        }
         return [
             "endurance  seed \(state.seedString)  \(state.preset)  \(state.mode)  \(status)",
             String(format: "%@ camera  s %@  at %.0f %.0f %.0f pc", state.camera, scale(state.viewScale),

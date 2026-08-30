@@ -246,6 +246,7 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
             for line in stats.summary(seconds: now - run.start, targetFps: configuration.fpsCap) {
                 Console.line(line)
             }
+            Console.line("\(streamer.live.count) sectors and \(streamer.liveStarCount) stars live at the end, \(streamer.droppedForSpace) drops for space along the way")
             judgeSoak(seconds: now - run.start)
             screenshotRequested = true
         }
@@ -423,6 +424,7 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
                  liveSectors: streamer.live.count,
                  liveStars: streamer.liveStarCount,
                  queueDepth: streamer.queueDepth,
+                 droppedForSpace: streamer.droppedForSpace,
                  arenaUsed: UInt64(streamer.arena.usedBytes),
                  arenaCapacity: UInt64(streamer.arena.capacity),
                  cascadeSplats: cascadeStream.splatCount,
