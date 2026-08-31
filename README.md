@@ -98,16 +98,31 @@ single largest stylization in the program, and it is named.
 Sectors stream around the camera on a worker queue under a hard
 amortized budget of 1.5 ms per frame, into a single shared storage
 arena managed by a freelist, so sector churn never reallocates GPU
-memory. The camera never moves: it sits at the float origin and the
-world is offset by its double precision position.
+memory. Residency is nearest first: in a neighbourhood dense enough to
+fill the arena, an arriving sector displaces the farthest resident, so
+the streamed ball follows the camera no matter where you fly; drops
+for space are counted on the hud. Sectors fade in as they land and
+fade out before eviction, shaped so displayed brightness ramps evenly
+whether a star is dim or saturating the tone map, and streaming churn
+never steps the frame. The camera never moves: it sits at the float
+origin and the world is offset by its double precision position.
 
 Beyond the streamed ball, the far cascade carries the whole
 population's light analytically: an octree of lattice cells whose
 radiance needs no stars at all, splitting where a cell is both big on
-screen and bright enough to hold structure, cross faded so the handoff
-between levels conserves light exactly by construction. It renders at
-a quarter of the frame's resolution because smooth glow does not need
-pixels, which is what holds 120 Hz.
+screen and bright enough to hold structure. Every cell's brightness is
+a stratified mean of the density field, never a center sample, so a
+thin disk cannot slip between sample planes and the web cannot alias
+into lattice blocks. The cross fade weights are evaluated live in the
+vertex function from the octree's own lattice arithmetic, so they move
+continuously with the camera and telescope to one along any ancestor
+chain, conserving light exactly at every instant. Each cell renders as
+a normalized Gaussian sized to its apparent extent, with sigma at 0.55
+of the cell spacing, the point where a lattice of Gaussians tiles flat
+instead of showing its seams. The cascade draws at a quarter of the
+frame's resolution because smooth glow does not need pixels, which is
+what holds 120 Hz; the lab notes in docs/lab/ carry the measurements
+behind each of these choices.
 
 One scalar governs navigation: the view scale, in parsecs. The scroll
 wheel edits it exponentially and every interpolation is damped in log
@@ -164,7 +179,12 @@ painted density, not dynamics, and the web field is noise shaped to
 look like gravity's work. The far cascade is emissive and monochrome:
 one population color for the whole sky, no dust, no reddening. Flying
 inside 0.05 pc of a star clamps the inverse square law rather than
-resolving it; a star up close is a bright pixel, not a sun. And in map
+resolving it; a star up close is a bright pixel, not a sun. The far
+field is deliberately soft: a cell never renders smaller than its
+Gaussian can tile, so far structure blurs at about the split angle.
+Stars ahead of a fast flight appear at the streaming horizon and
+trailing sectors fade out a lattice step before eviction; both are the
+moving ball of resolved stars doing its bookkeeping in the open. And in map
 mode a click into a void has nothing to focus, so the pivot falls back
 to a point on the ray, which can feel like grabbing air.
 
