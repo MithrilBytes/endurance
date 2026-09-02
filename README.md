@@ -95,13 +95,18 @@ luminosity, radius, temperature and chromaticity through the cited
 relations. Rendering only the bright tail of the population is the
 single largest stylization in the program, and it is named.
 
-Sectors stream around the camera on a worker queue under a hard
-amortized budget of 1.5 ms per frame, into a single shared storage
-arena managed by a freelist, so sector churn never reallocates GPU
-memory. Residency is nearest first: in a neighbourhood dense enough to
-fill the arena, an arriving sector displaces the farthest resident, so
-the streamed ball follows the camera no matter where you fly; drops
-for space are counted on the hud. Sectors fade in as they land and
+Sectors stream around the camera on a worker queue under an amortized
+budget that follows demand: an idle camera costs a 1.5 ms trickle per
+frame, and a boost flight that outruns it raises the budget with the
+backlog up to about one core, so the ball stays full instead of
+thinning behind a fast camera. Everything lands in a single shared
+storage arena managed by a freelist, so sector churn never reallocates
+GPU memory. Residency is nearest first: in a neighbourhood dense
+enough to fill the arena, an arriving sector displaces the farthest
+resident, so the streamed ball follows the camera no matter where you
+fly; drops for space are counted on the hud, and the soak golden now
+holds a floor on wanted sector coverage so a streamer that falls
+behind fails loudly. Sectors fade in as they land and
 fade out before eviction, shaped so displayed brightness ramps evenly
 whether a star is dim or saturating the tone map, and streaming churn
 never steps the frame. The camera never moves: it sits at the float
