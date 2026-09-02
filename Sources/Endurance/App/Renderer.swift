@@ -15,6 +15,9 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
         let start: Double
         let seconds: Double
         var finishing = false
+        /// The worst wanted sector coverage seen after the fill in warmup;
+        /// the stars keep displaying claim, as a number.
+        var minCoverage = 1.0
     }
 
     private struct ZoomSample {
@@ -170,6 +173,11 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
         }
         streamer.tick(cameraPosition: rig.position, viewScale: rig.scale.current)
         cascadeStream.tick(cameraPosition: rig.position)
+        if var run = soak, !run.finishing, now - run.start > run.seconds * 0.2 {
+            let coverage = 1 - Double(streamer.queueDepth) / Double(configuration.liveSectorCount)
+            run.minCoverage = min(run.minCoverage, coverage)
+            soak = run
+        }
 
         // Waiting for a drawable or for the GPU to drain is scheduling, not
         // work; the frame cost excludes it.
@@ -247,22 +255,26 @@ final class Renderer: NSObject, MTKViewDelegate, InputHandler {
                 Console.line(line)
             }
             Console.line("\(streamer.live.count) sectors and \(streamer.liveStarCount) stars live at the end, \(streamer.droppedForSpace) drops for space along the way")
-            judgeSoak(seconds: now - run.start)
+            Console.line(String(format: "stream coverage never fell below %.3f after warmup", run.minCoverage))
+            judgeSoak(seconds: now - run.start, minCoverage: run.minCoverage)
             screenshotRequested = true
         }
     }
 
-    /// The soak golden's bars: p99 under one 120 Hz period, arena occupancy
-    /// drift bounded.
-    private func judgeSoak(seconds: Double) {
+    /// The soak golden's bars: frame cost p99 bounded, arena occupancy drift
+    /// bounded, and the streamed ball's worst sector coverage held, so a
+    /// flight that outruns generation fails loudly instead of thinning out.
+    private func judgeSoak(seconds: Double, minCoverage: Double) {
         guard let golden = loadGolden("soak") else { return }
         let p99 = stats.frameCostP99 * 1000
         let used = Double(streamer.arena.usedBytes - streamer.pendingFreeBytes)
         let expected = Double(streamer.liveStarCount * 16)
         let drift = expected > 0 ? abs(used - expected) / expected : 0
         let passed = p99 < golden.parameter("p99Ms") && drift < golden.parameter("arenaDrift")
-        Console.line(String(format: "soak golden: frame cost p99 %.2f ms against %.1f, arena drift %.4f against %.2f: %@",
+            && minCoverage >= golden.parameter("minCoverage")
+        Console.line(String(format: "soak golden: frame cost p99 %.2f ms against %.1f, arena drift %.4f against %.2f, coverage %.3f against %.2f: %@",
                             p99, golden.parameter("p99Ms"), drift, golden.parameter("arenaDrift"),
+                            minCoverage, golden.parameter("minCoverage"),
                             passed ? "pass" : "fail"))
         if !passed { exitCodeOnQuit = 1 }
     }

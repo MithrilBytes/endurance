@@ -4,9 +4,10 @@ import Oracle
 import simd
 
 /// Pass 1: streams sectors around the camera. Generation runs on a worker
-/// queue under a hard amortized budget per frame; sectors are generated
-/// nearest first, land in the arena as a memcpy into shared storage, and are
-/// evicted with hysteresis so boundaries never thrash.
+/// queue under an amortized budget that rises with the backlog, so an idle
+/// camera costs a trickle and a boost flight saturates the worker; sectors
+/// are generated nearest first, land in the arena as a memcpy into shared
+/// storage, and are evicted with hysteresis so boundaries never thrash.
 @MainActor
 public final class Streamer {
     public struct LiveSector {
@@ -18,10 +19,21 @@ public final class Streamer {
         public let landedFrame: UInt64
     }
 
-    /// Per frame generation credit in seconds, and the burst cap a sector
-    /// boundary crossing may spend across at most three frames.
+    /// Per frame generation credit in seconds. The floor is the idle
+    /// trickle; when the camera outruns it the refill grows with the
+    /// backlog, aiming to clear the queue within `catchupFrames`, up to a
+    /// ceiling of about one core at 120 Hz so a boost flight saturates the
+    /// worker without hammering the machine. The balance cap bounds the
+    /// burst after a stall to two frames at the ceiling.
     static let creditPerFrame = 0.0015
-    static let creditCap = 0.004
+    static let creditCeiling = 0.007
+    static let creditCap = 0.014
+    static let catchupFrames = 4.0
+    /// Generation jobs queued on the serial worker at once; deep enough
+    /// that the worker never starves while the main actor is inside a
+    /// frame, shallow enough that a direction change wastes at most a few
+    /// milliseconds of generation.
+    static let maxPending = 16
 
     public let arena: VertexArena
     private let seed: UInt64
@@ -86,7 +98,6 @@ public final class Streamer {
         } else if viewScale > StarConstants.starsCutoffPc.value {
             paused = true
         }
-        credit = min(credit + Streamer.creditPerFrame, Streamer.creditCap)
         let center = Streamer.sector(of: cameraPosition)
         cameraSector = center
 
@@ -112,9 +123,21 @@ public final class Streamer {
         }
         queueDepth = wantedNotLive + pending.count
 
+        let refill = min(max(Streamer.creditPerFrame,
+                             Double(queueDepth) * costEstimate / Streamer.catchupFrames),
+                         Streamer.creditCeiling)
+        credit = min(credit + refill, Streamer.creditCap)
+        pump()
+    }
+
+    /// Dispatch nearest first generation within the credit and queue depth.
+    /// Runs on every tick and again on every landing, so the worker stays
+    /// fed for a whole frame instead of a batch per tick.
+    private func pump() {
+        guard !paused else { return }
         for offset in sortedOffsets {
-            guard credit >= costEstimate, pending.count < 3 else { break }
-            let coordinate = center &+ offset
+            guard credit >= costEstimate, pending.count < Streamer.maxPending else { return }
+            let coordinate = cameraSector &+ offset
             guard live[coordinate] == nil, !pending.contains(coordinate) else { continue }
             pending.insert(coordinate)
             credit -= costEstimate
@@ -156,7 +179,10 @@ public final class Streamer {
         let delta = SIMD3(Double(realization.coordinate.x - center.x),
                           Double(realization.coordinate.y - center.y),
                           Double(realization.coordinate.z - center.z))
-        guard simd_length(delta) <= Double(viewRadius) + 0.5, !paused else { return }
+        guard simd_length(delta) <= Double(viewRadius) + 0.5, !paused else {
+            pump()
+            return
+        }
         let bytes = realization.vertices.count * 16
         guard let range = arena.allocate(bytes: bytes) else {
             droppedForSpace += 1
@@ -176,6 +202,9 @@ public final class Streamer {
                 live[farthest.coordinate] = nil
                 deferredFrees.append((after: committedFrame + 3, range: farthest.range))
             }
+            // No pump here: the retry waits for the next tick, because the
+            // shed range frees only after the frames in flight and an eager
+            // retry would fail again and shed more than the pressure needs.
             return
         }
         if bytes > 0 {
@@ -187,6 +216,7 @@ public final class Streamer {
         live[realization.coordinate] = LiveSector(coordinate: realization.coordinate, range: range,
                                                   count: realization.vertices.count, lambda: realization.lambda,
                                                   landedFrame: frame)
+        pump()
     }
 
     /// A sector's draw progress in [0, 1]: it matures over a quarter second
