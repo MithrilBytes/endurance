@@ -6,6 +6,12 @@ frameworks underneath. `endurance` is a flyable universe in a window,
 and it is the background that gargantua's escaped rays shade: the same
 seed produces the same sky in both programs.
 
+![A flight along the spawn filament](docs/media/flight.gif)
+
+Forty eight offline stills along the spawn filament, four parsecs
+apart, played back at twelve frames a second. Every star in it is
+recomputed from the seed each frame; nothing is stored anywhere.
+
 The universe is a pure function. No star is ever stored; every one is
 recomputed from `(seed, address)` on demand, so a seed is a complete
 save file and a coordinate is a shareable location. The astrophysics is
